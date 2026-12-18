@@ -1,5 +1,6 @@
 import { useState, useCallback, useEffect, useRef } from 'react'
 import * as tus from 'tus-js-client'
+import { buildTusMetadata } from '../lib/tus'
 
 export interface UploadItem {
   id: string
@@ -77,9 +78,6 @@ export function useTusUpload({
       const item = map.get(id)
       if (!item) return
 
-      const path = currentPathRef.current
-      const dest = path ? `${path}/${item.name}` : item.name
-
       item.status = 'uploading'
       item.startedAt = Date.now()
       item.bytesAtStart = 0
@@ -90,10 +88,7 @@ export function useTusUpload({
         endpoint: '/api/tus',
         retryDelays: [0, 1000, 3000, 5000, 10000],
         chunkSize: 5 * 1024 * 1024,
-        metadata: {
-          filename: item.name,
-          destination: dest,
-        },
+        metadata: buildTusMetadata(currentPathRef.current, item.name),
         onProgress: (bytesUploaded: number, bytesTotal: number) => {
           const current = map.get(id)
           if (!current) return

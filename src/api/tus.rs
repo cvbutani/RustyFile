@@ -109,7 +109,7 @@ pub(crate) async fn tus_options() -> impl IntoResponse {
     security(("bearer_auth" = [])),
     params(
         ("Upload-Length" = i64, Header, description = "Total upload size in bytes"),
-        ("Upload-Metadata" = String, Header, description = "Base64 key/value pairs; must include `filename`, may include `destination`"),
+        ("Upload-Metadata" = String, Header, description = "Base64 key/value pairs; must include `filename`, may include the containing `destination` directory"),
     ),
     responses(
         (status = 201, description = "Upload created; Location header points at /api/tus/{id}"),
@@ -462,10 +462,9 @@ pub(crate) async fn append_chunk(
     };
 
     let new_offset = received_bytes + chunk_len;
-
     let is_complete = new_offset >= total_bytes;
 
-    {
+    let update_result = {
         let uid = upload_id.clone();
         crate::db::interact(&state.db, move |conn| {
             conn.execute(
@@ -474,20 +473,44 @@ pub(crate) async fn append_chunk(
             )?;
             Ok(())
         })
-        .await?;
+        .await
+    };
+    if let Err(err) = update_result {
+        rollback_temp_file(&tmp, received_bytes).await;
+        return Err(err);
     }
 
     if is_complete {
-        crate::api::middleware::auth::require_fresh_principal(&state, &principal).await?;
-        UPLOAD_LOCKS.remove(&upload_id);
+        // Any retryable failure before the final file is published resets the
+        // upload row and temp file to the previous offset so the client can
+        // retry the final chunk instead of being stuck on a completed-but-
+        // unpublished upload.
+        if let Err(err) =
+            crate::api::middleware::auth::require_fresh_principal(&state, &principal).await
+        {
+            reset_failed_finalization(&state, &upload_id, &tmp, received_bytes).await;
+            return Err(err);
+        }
 
         let dest_dir = if destination.is_empty() {
             (*state.canonical_root).clone()
         } else {
-            file_ops::safe_resolve(&state.canonical_root, &destination)?
+            match file_ops::safe_resolve(&state.canonical_root, &destination) {
+                Ok(path) => path,
+                Err(err) => {
+                    reset_failed_finalization(&state, &upload_id, &tmp, received_bytes).await;
+                    return Err(err);
+                }
+            }
         };
         let canonical_dest = if tokio::fs::symlink_metadata(&dest_dir).await.is_ok() {
-            dest_dir.canonicalize().map_err(AppError::Io)?
+            match dest_dir.canonicalize() {
+                Ok(path) => path,
+                Err(err) => {
+                    reset_failed_finalization(&state, &upload_id, &tmp, received_bytes).await;
+                    return Err(AppError::Io(err));
+                }
+            }
         } else {
             dest_dir.clone()
         };
@@ -497,7 +520,10 @@ pub(crate) async fn append_chunk(
                 "Upload destination escapes root directory".into(),
             ));
         }
-        file_ops::create_private_dir_all(&canonical_dest).await?;
+        if let Err(err) = file_ops::create_private_dir_all(&canonical_dest).await {
+            reset_failed_finalization(&state, &upload_id, &tmp, received_bytes).await;
+            return Err(err);
+        }
 
         let final_path = canonical_dest.join(&filename);
         if let Ok(meta) = tokio::fs::symlink_metadata(&final_path).await {
@@ -523,9 +549,12 @@ pub(crate) async fn append_chunk(
             tracing::warn!("Failed to snapshot upload target version: {e}");
         }
 
-        tokio::fs::rename(&tmp, &final_path)
-            .await
-            .map_err(AppError::Io)?;
+        if let Err(err) = file_ops::move_upload_file(&tmp, &final_path).await {
+            reset_failed_finalization(&state, &upload_id, &tmp, received_bytes).await;
+            return Err(err);
+        }
+
+        UPLOAD_LOCKS.remove(&upload_id);
 
         tracing::info!(
             upload_id = %upload_id,
@@ -565,6 +594,49 @@ pub(crate) async fn append_chunk(
     );
 
     Ok((StatusCode::NO_CONTENT, resp_headers).into_response())
+}
+
+/// Rewinds the temp file to the last acknowledged chunk offset. Called when a
+/// final chunk could not be published so a client retry can resend it cleanly.
+async fn rollback_temp_file(tmp: &std::path::Path, received_bytes: i64) {
+    let result: Result<(), std::io::Error> = async {
+        let file = tokio::fs::OpenOptions::new().write(true).open(tmp).await?;
+        file.set_len(received_bytes as u64).await?;
+        file.sync_all().await?;
+        Ok(())
+    }
+    .await;
+    if let Err(e) = result {
+        tracing::warn!(
+            path = %tmp.display(),
+            error = %e,
+            "Failed to roll back TUS temp file after finalization failure"
+        );
+    }
+}
+
+/// Resets upload state after a retryable finalization failure: restores the
+/// previous byte offset in the database, marks the upload incomplete, and
+/// truncates the temp file to match.
+async fn reset_failed_finalization(
+    state: &AppState,
+    upload_id: &str,
+    tmp: &std::path::Path,
+    received_bytes: i64,
+) {
+    let uid = upload_id.to_string();
+    if let Err(e) = crate::db::interact(&state.db, move |conn| {
+        conn.execute(
+            "UPDATE uploads SET received_bytes = ?1, completed = 0 WHERE id = ?2",
+            params![received_bytes, uid],
+        )?;
+        Ok(())
+    })
+    .await
+    {
+        tracing::warn!(upload_id = %upload_id, error = %e, "Failed to reset TUS upload row after finalization failure");
+    }
+    rollback_temp_file(tmp, received_bytes).await;
 }
 
 async fn discard_failed_upload(state: &AppState, upload_id: &str, tmp: &std::path::Path) {

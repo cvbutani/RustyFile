@@ -129,20 +129,21 @@ CLI flags  >  Environment variables (RUSTYFILE_*)  >  config.toml  >  Defaults
 | `--port` | `RUSTYFILE_PORT` | `8080` | Listen port |
 | `--root` | `RUSTYFILE_ROOT` | `./data` | Directory to serve |
 | `--data-dir` | `RUSTYFILE_DATA_DIR` | `./rustyfile-data` | Database & state directory |
-| `--cache-dir` | `RUSTYFILE_CACHE_DIR` | `./rustyfile-data/cache` | Cache directory (thumbnails, TUS temp files, HLS segments) |
+| `--cache-dir` | `RUSTYFILE_CACHE_DIR` | `<data-dir>/cache` | Cache directory (thumbnails, TUS temp files, HLS segments) |
 | `--log-level` | `RUSTYFILE_LOG_LEVEL` | `info` | Log level (trace/debug/info/warn/error) |
 | `--log-format` | `RUSTYFILE_LOG_FORMAT` | `pretty` | Log format (`json` or `pretty`) |
 | `--jwt-expiry-hours` | `RUSTYFILE_JWT_EXPIRY_HOURS` | `2` | JWT token lifetime |
 | `--min-password-length` | `RUSTYFILE_MIN_PASSWORD_LENGTH` | `10` | Minimum password length |
 | `--max-password-length` | `RUSTYFILE_MAX_PASSWORD_LENGTH` | `128` | Maximum password length (Argon2 DoS protection) |
 | `--max-upload-bytes` | `RUSTYFILE_MAX_UPLOAD_BYTES` | `52428800` | Max request body size (50 MB) |
+| `--max-file-bytes` | `RUSTYFILE_MAX_FILE_BYTES` | `0` | Max size of a whole uploaded file (0 = unlimited; not yet enforced) |
 | `--max-listing-items` | `RUSTYFILE_MAX_LISTING_ITEMS` | `10000` | Max items in directory listing |
 | `--setup-timeout-minutes` | `RUSTYFILE_SETUP_TIMEOUT_MINUTES` | `5` | Setup wizard timeout |
 | `--tus-expiry-hours` | `RUSTYFILE_TUS_EXPIRY_HOURS` | `24` | Hours before incomplete uploads expire |
 | `--cors-origins` | `RUSTYFILE_CORS_ORIGINS` | `same-origin` | Allowed CORS origins (comma-separated) |
 | `--trusted-proxies` | `RUSTYFILE_TRUSTED_PROXIES` | `127.0.0.1` | Trusted proxy IPs whose appended rightmost X-Forwarded-For hop is trusted (comma-separated; `X-Real-IP` is ignored) |
 | `--secure-cookie` | `RUSTYFILE_SECURE_COOKIE` | `true` | Set Secure flag on auth cookies (disable for HTTP dev) |
-| `--blocked-upload-extensions` | `RUSTYFILE_BLOCKED_UPLOAD_EXTENSIONS` | `.php,.phtml,...` | Blocked upload extensions (comma-separated) |
+| `--blocked-upload-extensions` | `RUSTYFILE_BLOCKED_UPLOAD_EXTENSIONS` | *(empty)* | Blocked upload extensions (comma-separated, e.g. `.php,.sh,.exe`) |
 | `--api-rate-limit` | `RUSTYFILE_API_RATE_LIMIT` | `60` | Max requests per IP per minute for expensive endpoints (search, thumbs, HLS) |
 | `--api-token-expiry-days` | `RUSTYFILE_API_TOKEN_EXPIRY_DAYS` | `0` | Default lifetime for new API tokens (0 = never) |
 | `--changes-retention-days` | `RUSTYFILE_CHANGES_RETENTION_DAYS` | `30` | Days to keep the delta-sync change journal (0 = forever) |

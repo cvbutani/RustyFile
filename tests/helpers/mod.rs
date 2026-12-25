@@ -43,6 +43,7 @@ impl TestApp {
             setup_timeout_minutes: 5,
             cors_origins: "*".into(),
             max_upload_bytes: 50 * 1024 * 1024,
+            max_file_bytes: 0,
             max_password_length: 128,
             max_listing_items: 10_000,
             trusted_proxies: "".into(),

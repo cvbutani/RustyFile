@@ -38,7 +38,10 @@ const DEFAULT_SHARED_NAME: &str = "Shared";
 const SHARED_NAME_KEY: &str = "shared_name";
 
 pub(crate) fn is_reserved_name(name: &str) -> bool {
-    name.get(..RESERVED_PREFIX.len())
+    // Some filesystems fold more than ASCII: a long s is an s to them.
+    name.to_uppercase()
+        .to_lowercase()
+        .get(..RESERVED_PREFIX.len())
         .is_some_and(|start| start.eq_ignore_ascii_case(RESERVED_PREFIX))
 }
 
@@ -364,6 +367,24 @@ pub async fn ensure_shared_folder(pool: &Pool, root: &Path) -> Result<Arc<str>, 
     while let Some(entry) = entries.next_entry().await? {
         taken.push(entry.file_name().to_string_lossy().to_lowercase());
     }
+    // A trashed or starred `Shared` of the first admin's must stay reachable.
+    let remembered: Vec<String> = db::interact(pool, |conn| {
+        let mut stmt = conn.prepare(
+            "SELECT original_path FROM trash UNION SELECT path FROM file_versions \
+             UNION SELECT path FROM favorites",
+        )?;
+        let paths = stmt
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        Ok(paths)
+    })
+    .await?;
+    taken.extend(
+        remembered
+            .iter()
+            .filter_map(|path| path.split('/').next())
+            .map(str::to_lowercase),
+    );
     let mut name = DEFAULT_SHARED_NAME.to_string();
     let mut suffix = 2;
     while taken.contains(&name.to_lowercase()) {
@@ -424,6 +445,7 @@ mod tests {
                 ".rustyfile_users/cd/secret",
                 ".RustyFile_Users/cd",
                 "a/.rustyfile_shared",
+                ".ru\u{17f}tyfile_users/cd",
                 "Shared/.rustyfile_tmp_x",
                 "../x",
                 "Shared/..",

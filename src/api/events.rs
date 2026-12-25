@@ -1,7 +1,9 @@
 //! Server-Sent Events endpoint streaming live filesystem change events.
 
 use crate::error::AppError;
+use std::collections::HashMap;
 use std::convert::Infallible;
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 use tokio::sync::Semaphore;
 
@@ -25,6 +27,36 @@ const KEEP_ALIVE_SECS: u64 = 15;
 /// Concurrent event streams: far above what one owner's devices need.
 static STREAM_PERMITS: Semaphore = Semaphore::const_new(64);
 
+/// Streams one user may hold, so that no one can use up everyone's.
+const STREAMS_PER_USER: usize = 16;
+static USER_STREAMS: LazyLock<Mutex<HashMap<i64, usize>>> = LazyLock::new(Mutex::default);
+
+/// One of a user's streams, given back when dropped.
+struct UserStream(i64);
+
+impl UserStream {
+    fn open(user_id: i64) -> Result<Self, AppError> {
+        let mut streams = USER_STREAMS.lock().unwrap_or_else(|e| e.into_inner());
+        let open = streams.entry(user_id).or_default();
+        if *open >= STREAMS_PER_USER {
+            return Err(AppError::TooManyRequests(
+                "Too many open event streams".into(),
+            ));
+        }
+        *open += 1;
+        Ok(Self(user_id))
+    }
+}
+
+impl Drop for UserStream {
+    fn drop(&mut self) {
+        let mut streams = USER_STREAMS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(open) = streams.get_mut(&self.0) {
+            *open = open.saturating_sub(1);
+        }
+    }
+}
+
 /// `GET /api/events` — long-lived SSE stream of filesystem change events.
 ///
 /// Each event's data field is a JSON-serialized [`crate::services::watcher::FsEvent`],
@@ -46,9 +78,12 @@ pub(crate) async fn stream_events(
     Extension(caller): Extension<Caller>,
     Extension(principal): Extension<Principal>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, AppError> {
-    let permit = STREAM_PERMITS
-        .try_acquire()
-        .map_err(|_| AppError::TooManyRequests("Too many open event streams".into()))?;
+    let permit = (
+        UserStream::open(caller.user_id)?,
+        STREAM_PERMITS
+            .try_acquire()
+            .map_err(|_| AppError::TooManyRequests("Too many open event streams".into()))?,
+    );
     let rx = state.fs_events.subscribe();
     let mut check = tokio::time::interval(Duration::from_secs(KEEP_ALIVE_SECS));
     check.tick().await;

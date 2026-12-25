@@ -1403,6 +1403,11 @@ async fn lock(ctx: Arc<Ctx>, info: Option<Element>) -> Reply {
         return Err(StatusCode::PAYLOAD_TOO_LARGE.into());
     }
 
+    // It would stop every other user from writing there.
+    if deep && item.rel == access::SHARED_DIR {
+        return Err(StatusCode::FORBIDDEN.into());
+    }
+
     let creating = item.meta.is_none();
     if creating {
         if item.link {

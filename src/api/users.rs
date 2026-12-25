@@ -283,12 +283,20 @@ pub(crate) async fn delete_user(
         return Err(AppError::Forbidden("This account cannot be deleted".into()));
     }
 
+    let delete_files_too = query.delete_files.unwrap_or(false);
+    if delete_files_too {
+        // Shut out first: if removing the files fails, the request can be
+        // repeated, and nothing is written into the folder meanwhile.
+        let disable = UserUpdate {
+            disabled: Some(true),
+            ..UserUpdate::default()
+        };
+        user_repo::update(&state.db, id, disable).await?;
+        delete_files(&state, &user.home).await?;
+    }
     user_repo::delete(&state.db, id).await?;
     if let Err(e) = crate::state::rotate_media_secret(&state).await {
         tracing::error!("Failed to persist media secret after deleting a user: {e}");
-    }
-    if query.delete_files.unwrap_or(false) {
-        delete_files(&state, &user.home).await?;
     }
     record(&state, &caller, Action::DeleteUser, &user.username).await;
 

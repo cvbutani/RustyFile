@@ -1099,6 +1099,21 @@ async fn the_activity_log_shows_each_user_what_they_may_see() {
     assert!(older["entries"][0]["id"].as_i64().unwrap() < before);
 }
 
+#[tokio::test]
+async fn sharing_a_file_does_not_share_its_history() {
+    let drive = Drive::new().await;
+    let (admin, bob) = (&drive.admin, &drive.bob);
+    drive.put(bob, "f.txt", "password=hunter2").await;
+    drive.put(bob, "f.txt", "clean").await;
+    drive.rename(bob, "f.txt", "Shared/f.txt").await;
+
+    let list = "/api/versions?path=Shared/f.txt";
+    assert_eq!(drive.get(admin, list).await.1["versions"], json!([]));
+    // It is still the author's, where the file was.
+    let (_, own) = drive.get(bob, "/api/versions?path=f.txt").await;
+    assert_eq!(own["versions"].as_array().unwrap().len(), 1);
+}
+
 /// An installation from before there were users keeps its files and favorites,
 /// which become the first admin's.
 #[tokio::test]
@@ -1160,6 +1175,24 @@ async fn upgrading_keeps_the_existing_files_for_the_admin() {
     let root = tempfile::tempdir().unwrap();
     std::fs::create_dir(root.path().join("shared")).unwrap();
     let name = rustyfile::services::access::ensure_shared_folder(&pool, root.path())
+        .await
+        .unwrap();
+    assert_eq!(&*name, "Shared (2)");
+
+    // Nor is one that is only in the trash.
+    let conn = pool.get().await.unwrap();
+    conn.interact(|conn| {
+        conn.execute_batch(
+            "DELETE FROM settings WHERE key = 'shared_name';
+             INSERT INTO trash (original_path, trashed_name, is_dir, trashed_at)
+             VALUES ('Shared', 'x', 1, 1);",
+        )
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    let empty = tempfile::tempdir().unwrap();
+    let name = rustyfile::services::access::ensure_shared_folder(&pool, empty.path())
         .await
         .unwrap();
     assert_eq!(&*name, "Shared (2)");

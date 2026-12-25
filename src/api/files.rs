@@ -798,11 +798,18 @@ pub(crate) async fn rename_path(
         {
             tracing::warn!(from = %old_rel, to = %new_rel, "Failed to move favorites: {e}");
         }
-        if let Err(e) =
-            crate::services::versions::move_path_versions(&state.db, versioned, &old_rel, &new_rel)
-                .await
-        {
-            tracing::warn!(from = %old_rel, to = %new_rel, "Failed to move versions: {e}");
+        // History made in the private folder stays there: sharing a file shares
+        // what it holds now, not what it held before.
+        let shares =
+            !old_rel.starts_with(access::SHARED_DIR) && new_rel.starts_with(access::SHARED_DIR);
+        if !shares {
+            if let Err(e) = crate::services::versions::move_path_versions(
+                &state.db, versioned, &old_rel, &new_rel,
+            )
+            .await
+            {
+                tracing::warn!(from = %old_rel, to = %new_rel, "Failed to move versions: {e}");
+            }
         }
     }
 

@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 use axum::http::StatusCode;
 
 const MAX_LOCKS: usize = 1000;
+/// So that one user cannot use up everyone's locks.
+const MAX_LOCKS_PER_USER: usize = 250;
 pub(super) const MAX_TIMEOUT_SECS: u64 = 3600;
 
 #[derive(Debug, Clone)]
@@ -124,7 +126,8 @@ impl Locks {
         if conflict {
             return Err(StatusCode::LOCKED);
         }
-        if locks.len() >= MAX_LOCKS {
+        let held = locks.iter().filter(|l| l.user_id == lock.user_id).count();
+        if locks.len() >= MAX_LOCKS || held >= MAX_LOCKS_PER_USER {
             return Err(StatusCode::SERVICE_UNAVAILABLE);
         }
         locks.push(lock);

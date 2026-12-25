@@ -13,7 +13,7 @@ root = "./data"
 # Internal data directory (database, etc.)
 data_dir = "./rustyfile-data"
 
-# Cache directory (TUS temp files, etc.). Defaults to <data_dir>/cache.
+# Cache directory (TUS temp files, thumbnails, HLS segments). Defaults to <data_dir>/cache.
 # cache_dir = "/var/cache/rustyfile"
 
 # Uploads: per-request body limit and whole-file limit (0 = unlimited).
@@ -51,5 +51,6 @@ setup_timeout_minutes = 5
 # cors_origins = "https://example.com,https://app.example.com"
 
 # Trusted proxy IPs for X-Forwarded-For (comma-separated).
-# Empty = trust all (development default). Set to reverse proxy IPs in production.
+# X-Forwarded-For is honored only when the direct peer is listed here.
+# Default: "127.0.0.1". Empty = forwarding headers are ignored.
 # trusted_proxies = "127.0.0.1,10.0.0.1"

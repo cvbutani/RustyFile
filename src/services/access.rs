@@ -228,6 +228,8 @@ pub enum ClientKind {
     ApiToken,
     WebDav,
     SignedUrl,
+    /// Someone holding a share link, acting with its creator's access.
+    ShareLink,
 }
 
 impl ClientKind {
@@ -237,6 +239,7 @@ impl ClientKind {
             Self::ApiToken => "api_token",
             Self::WebDav => "webdav",
             Self::SignedUrl => "signed_url",
+            Self::ShareLink => "share_link",
         }
     }
 }

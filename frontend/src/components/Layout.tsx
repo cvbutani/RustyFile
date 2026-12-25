@@ -4,7 +4,7 @@ import UploadManager from './UploadManager'
 import Sidebar from './Sidebar'
 import BottomNav from './BottomNav'
 import Brand from './Brand'
-import { Activity, Clock, Settings, Star, Trash } from 'iconoir-react'
+import { Activity, Clock, Link as LinkIcon, Settings, Star, Trash } from 'iconoir-react'
 import { iconButton } from '../lib/ui'
 
 /** The folder view, if on screen, listens to re-fetch. */
@@ -32,6 +32,9 @@ export default function Layout() {
             </Link>
             <Link to="/recent" className={iconButton} aria-label="Recent">
               <Clock width={22} height={22} strokeWidth={1.8} />
+            </Link>
+            <Link to="/shares" className={iconButton} aria-label="Shared links">
+              <LinkIcon width={22} height={22} strokeWidth={1.8} />
             </Link>
             <Link to="/activity" className={iconButton} aria-label="Activity">
               <Activity width={22} height={22} strokeWidth={1.8} />

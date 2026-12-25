@@ -3,6 +3,7 @@ import type { FileAction } from '../../lib/fileActions'
 import { useCopyActions } from './useCopyActions'
 import { useDetailsActions } from './useDetailsActions'
 import { useRenameActions } from './useRenameActions'
+import { useShareActions } from './useShareActions'
 import { useStarActions } from './useStarActions'
 import { useVersionActions } from './useVersionActions'
 
@@ -13,8 +14,9 @@ export function useFileActionRegistry(): FileAction[] {
   const copy = useCopyActions()
   const versions = useVersionActions()
   const details = useDetailsActions()
+  const share = useShareActions()
   return useMemo(
-    () => [...star, ...rename, ...copy, ...versions, ...details],
-    [star, rename, copy, versions, details],
+    () => [...star, ...share, ...rename, ...copy, ...versions, ...details],
+    [star, share, rename, copy, versions, details],
   )
 }

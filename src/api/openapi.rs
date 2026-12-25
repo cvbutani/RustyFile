@@ -17,7 +17,8 @@ use utoipa::{Modify, OpenApi};
 use crate::api::middleware::auth::require_auth;
 use crate::api::{
     activity, archive, auth, changes, comments, download, events, favorites, files, health, hls,
-    media, ops, search, setup, system, tags, thumbs, tokens, trash, tus, users, versions,
+    media, ops, public_shares, search, setup, shares, system, tags, thumbs, tokens, trash, tus,
+    users, versions,
 };
 use crate::services::file_ops;
 use crate::services::search_index::{FileType, SearchHit, SearchResults, SearchScope};
@@ -78,6 +79,13 @@ impl Modify for SecurityAddon {
         users::update_user,
         users::delete_user,
         activity::list_activity,
+        shares::list_shares,
+        shares::create_share,
+        shares::revoke_share,
+        public_shares::describe,
+        public_shares::unlock,
+        public_shares::list_files,
+        public_shares::download,
         files::browse_root,
         files::browse,
         files::save_file,
@@ -157,6 +165,15 @@ impl Modify for SecurityAddon {
         users::UpdateUserRequest,
         activity::ActivityEntry,
         activity::ActivityResponse,
+        shares::CreateShareRequest,
+        shares::ShareView,
+        shares::CreatedShare,
+        shares::ShareListResponse,
+        public_shares::PublicShare,
+        public_shares::PublicItem,
+        public_shares::PublicListing,
+        public_shares::UnlockRequest,
+        public_shares::UnlockResponse,
         crate::db::user_repo::User,
         file_ops::FileEntry,
         file_ops::DirListing,
@@ -214,6 +231,8 @@ impl Modify for SecurityAddon {
         (name = "activity", description = "Who did what"),
         (name = "tags", description = "Labels on files and folders"),
         (name = "comments", description = "Comments on files and folders"),
+        (name = "shares", description = "Share links of the signed-in user"),
+        (name = "public shares", description = "What a share link opens, without signing in"),
         (name = "files", description = "File browsing, editing and search"),
         (name = "uploads", description = "TUS 1.0.0 resumable uploads"),
         (name = "media", description = "Thumbnails and HLS video streaming"),

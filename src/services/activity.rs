@@ -39,6 +39,8 @@ pub enum Action {
     Comment,
     EditComment,
     DeleteComment,
+    Share,
+    Unshare,
 }
 
 impl Action {
@@ -68,6 +70,8 @@ impl Action {
             Self::Comment => "comment",
             Self::EditComment => "edit_comment",
             Self::DeleteComment => "delete_comment",
+            Self::Share => "share",
+            Self::Unshare => "unshare",
         }
     }
 }

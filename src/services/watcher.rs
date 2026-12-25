@@ -58,6 +58,24 @@ async fn update_index(
     }
 }
 
+async fn move_shares(
+    db: &deadpool_sqlite::Pool,
+    root: &std::path::Path,
+    from: &std::path::Path,
+    to: &std::path::Path,
+) {
+    // Something new at the old name (an editor's backup rename) keeps them.
+    if from.exists() || !to.exists() {
+        return;
+    }
+    let (Ok(from), Ok(to)) = (from.strip_prefix(root), to.strip_prefix(root)) else {
+        return;
+    };
+    if !is_reserved(from) && !is_reserved(to) {
+        crate::services::shares::move_under(db, &event_path(from), &event_path(to)).await;
+    }
+}
+
 /// A filesystem change event published to live (SSE) subscribers.
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -153,6 +171,13 @@ pub fn spawn(state: &AppState, shutdown: CancellationToken) {
                             event.kind,
                             EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(_))
                         );
+                        // A rename made outside the server takes its share
+                        // links along. One the server made has moved them.
+                        if let (EventKind::Modify(ModifyKind::Name(RenameMode::Both)), [from, to]) =
+                            (event.kind, event.paths.as_slice())
+                        {
+                            move_shares(&change_db, &watch_root, from, to).await;
+                        }
                         for path in &event.paths {
                             // The path itself may be a cached directory that
                             // has just gone away.
@@ -187,6 +212,8 @@ pub fn spawn(state: &AppState, shutdown: CancellationToken) {
                         let kind = if watch_root.join(&rel).exists() {
                             ChangeKind::Modified
                         } else {
+                            // Whatever takes this name later is something else.
+                            crate::services::shares::remove_under(&change_db, &rel).await;
                             ChangeKind::Deleted
                         };
                         change_log::record_best_effort(&change_db, &rel, kind, None).await;

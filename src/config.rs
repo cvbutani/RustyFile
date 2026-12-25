@@ -35,6 +35,10 @@ struct CliArgs {
     #[arg(long, env = "RUSTYFILE_JWT_EXPIRY_HOURS")]
     jwt_expiry_hours: Option<u64>,
 
+    /// Longest a web session may be extended by refreshing (0 = no limit)
+    #[arg(long, env = "RUSTYFILE_SESSION_MAX_AGE_HOURS")]
+    session_max_age_hours: Option<u64>,
+
     /// Minimum password length
     #[arg(long, env = "RUSTYFILE_MIN_PASSWORD_LENGTH")]
     min_password_length: Option<usize>,
@@ -139,6 +143,10 @@ pub struct AppConfig {
     #[serde(default = "default_jwt_expiry_hours")]
     pub jwt_expiry_hours: u64,
 
+    /// Longest a web session may be extended by refreshing (0 = no limit)
+    #[serde(default = "default_session_max_age_hours")]
+    pub session_max_age_hours: u64,
+
     #[serde(default = "default_min_password_length")]
     pub min_password_length: usize,
 
@@ -222,6 +230,7 @@ const DEFAULT_DATA_DIR: &str = "./rustyfile-data";
 const DEFAULT_LOG_LEVEL: &str = "info";
 const DEFAULT_LOG_FORMAT: &str = "pretty";
 const DEFAULT_JWT_EXPIRY_HOURS: u64 = 2;
+const DEFAULT_SESSION_MAX_AGE_HOURS: u64 = 30 * 24;
 const DEFAULT_MIN_PASSWORD_LENGTH: usize = 10;
 const DEFAULT_SETUP_TIMEOUT_MINUTES: u64 = 5;
 const DEFAULT_CORS_ORIGINS: &str = "same-origin";
@@ -233,7 +242,7 @@ const DEFAULT_TRUSTED_PROXIES: &str = "127.0.0.1";
 const DEFAULT_TUS_EXPIRY_HOURS: u64 = 24;
 const DEFAULT_SECURE_COOKIE: bool = true;
 const DEFAULT_API_RATE_LIMIT: u32 = 60;
-const DEFAULT_API_TOKEN_EXPIRY_DAYS: u64 = 0;
+const DEFAULT_API_TOKEN_EXPIRY_DAYS: u64 = 365;
 const DEFAULT_CHANGES_RETENTION_DAYS: u64 = 30;
 const DEFAULT_TRASH_RETENTION_DAYS: u64 = 30;
 const DEFAULT_MAX_VERSIONS_PER_FILE: u32 = 10;
@@ -259,6 +268,9 @@ fn default_log_format() -> String {
 }
 fn default_jwt_expiry_hours() -> u64 {
     DEFAULT_JWT_EXPIRY_HOURS
+}
+fn default_session_max_age_hours() -> u64 {
+    DEFAULT_SESSION_MAX_AGE_HOURS
 }
 fn default_min_password_length() -> usize {
     DEFAULT_MIN_PASSWORD_LENGTH
@@ -316,6 +328,7 @@ impl Default for AppConfig {
             log_level: DEFAULT_LOG_LEVEL.into(),
             log_format: DEFAULT_LOG_FORMAT.into(),
             jwt_expiry_hours: DEFAULT_JWT_EXPIRY_HOURS,
+            session_max_age_hours: DEFAULT_SESSION_MAX_AGE_HOURS,
             min_password_length: DEFAULT_MIN_PASSWORD_LENGTH,
             setup_timeout_minutes: DEFAULT_SETUP_TIMEOUT_MINUTES,
             cors_origins: DEFAULT_CORS_ORIGINS.into(),
@@ -340,6 +353,20 @@ impl Default for AppConfig {
     }
 }
 
+/// Reads the config file with flat keys, as `config.toml.example` writes them.
+/// Files that use Figment profile tables (`[default]`, `[global]`) keep working.
+fn toml_layer(path: &str) -> Figment {
+    let profiled = std::fs::read_to_string(path).is_ok_and(|text| {
+        text.lines()
+            .any(|line| matches!(line.trim(), "[default]" | "[global]"))
+    });
+    if profiled {
+        Figment::from(Toml::file(path).nested())
+    } else {
+        Figment::from(Toml::file(path))
+    }
+}
+
 impl AppConfig {
     /// Precedence: defaults < config.toml < RUSTYFILE_* env < CLI args
     pub fn load() -> anyhow::Result<Self> {
@@ -349,7 +376,7 @@ impl AppConfig {
     fn load_from(cli: &CliArgs, config_file: &Path) -> anyhow::Result<Self> {
         let mut figment = Figment::new()
             .merge(Serialized::defaults(Self::default()))
-            .merge(Toml::file(config_file))
+            .merge(toml_layer(&config_file.to_string_lossy()))
             .merge(Env::prefixed("RUSTYFILE_").lowercase(false));
 
         macro_rules! merge_opt {
@@ -372,6 +399,7 @@ impl AppConfig {
             log_level,
             log_format,
             jwt_expiry_hours,
+            session_max_age_hours,
             min_password_length,
             setup_timeout_minutes,
             cors_origins,

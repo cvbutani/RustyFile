@@ -17,14 +17,28 @@ pub(crate) enum Principal {
         sid: String,
         jti: String,
         media_epoch: u64,
+        expires_at: u64,
     },
     /// Personal API token (mobile clients); carries the token row id.
-    ApiToken { id: i64, media_epoch: u64 },
+    ApiToken {
+        id: i64,
+        media_epoch: u64,
+        /// `None` for a token that never expires.
+        expires_at: Option<u64>,
+    },
 }
 
 impl Principal {
     pub(crate) fn is_jwt(&self) -> bool {
         matches!(self, Self::Jwt { .. })
+    }
+
+    /// When the credential itself stops being valid (unix seconds).
+    pub(crate) fn expires_at(&self) -> Option<u64> {
+        match self {
+            Self::Jwt { expires_at, .. } => Some(*expires_at),
+            Self::ApiToken { expires_at, .. } => *expires_at,
+        }
     }
 
     pub(crate) fn media_epoch(&self) -> u64 {
@@ -69,6 +83,7 @@ pub(crate) async fn authenticate_headers(
             sid: claims.sid,
             jti: claims.jti,
             media_epoch,
+            expires_at: claims.exp,
         },
     ))
 }
@@ -97,6 +112,7 @@ pub(crate) async fn authenticate_api_token(
         Principal::ApiToken {
             id: api_token.id,
             media_epoch,
+            expires_at: api_token.expires_at.map(|at| at.max(0) as u64),
         },
     ))
 }

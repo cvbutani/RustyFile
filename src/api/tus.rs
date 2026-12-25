@@ -187,7 +187,7 @@ pub(crate) async fn tus_options() -> impl IntoResponse {
     security(("bearer_auth" = [])),
     params(
         ("Upload-Length" = i64, Header, description = "Total upload size in bytes"),
-        ("Upload-Metadata" = String, Header, description = "Base64 key/value pairs; must include `filename`, may include `destination`"),
+        ("Upload-Metadata" = String, Header, description = "Base64 key/value pairs; must include `filename`, may include the containing `destination` directory"),
     ),
     responses(
         (status = 201, description = "Upload created; Location header points at /api/tus/{id}"),
@@ -481,6 +481,8 @@ pub(crate) async fn append_chunk(
         .await
         .map_err(|e| match e {
             AppError::Database(rusqlite::Error::QueryReturnedNoRows) => {
+                // Unknown ids must not leave a lock entry behind.
+                UPLOAD_LOCKS.remove(&upload_id);
                 AppError::UploadNotFound(upload_id.clone())
             }
             other => other,
@@ -595,7 +597,7 @@ pub(crate) async fn append_chunk(
 
     let new_offset = received_bytes + chunk_len;
 
-    {
+    let update_result = {
         let uid = upload_id.clone();
         crate::db::interact(&state.db, move |conn| {
             conn.execute(
@@ -604,7 +606,11 @@ pub(crate) async fn append_chunk(
             )?;
             Ok(())
         })
-        .await?;
+        .await
+    };
+    if let Err(err) = update_result {
+        rollback_temp_file(&tmp, received_bytes).await;
+        return Err(err);
     }
 
     if new_offset >= total_bytes {
@@ -622,6 +628,25 @@ pub(crate) async fn append_chunk(
     );
 
     Ok((StatusCode::NO_CONTENT, resp_headers).into_response())
+}
+
+/// Rewinds the temp file to the last acknowledged chunk offset. Called when a
+/// final chunk could not be published so a client retry can resend it cleanly.
+async fn rollback_temp_file(tmp: &std::path::Path, received_bytes: i64) {
+    let result: Result<(), std::io::Error> = async {
+        let file = tokio::fs::OpenOptions::new().write(true).open(tmp).await?;
+        file.set_len(received_bytes as u64).await?;
+        file.sync_all().await?;
+        Ok(())
+    }
+    .await;
+    if let Err(e) = result {
+        tracing::warn!(
+            path = %tmp.display(),
+            error = %e,
+            "Failed to roll back TUS temp file after finalization failure"
+        );
+    }
 }
 
 /// There is no staging file to append to or verify, so refuse rather than drop

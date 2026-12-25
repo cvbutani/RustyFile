@@ -24,6 +24,34 @@ fn stderr_excerpt(stderr: &[u8]) -> String {
         .collect()
 }
 
+/// Container demuxers ffmpeg may use on user files. Playlist and manifest
+/// demuxers (`hls`, `concat`, `dash`, ...) are left out on purpose: they open
+/// other files named inside the input, which would escape the storage root.
+const ALLOWED_DEMUXERS: &str = "mov,matroska,avi,mpegts,mpeg,flv,asf,ogg,wav,mp3,aac,flac";
+/// Options that must precede every user-supplied ffmpeg/ffprobe input.
+const INPUT_RESTRICTIONS: [&str; 4] = [
+    "-format_whitelist",
+    ALLOWED_DEMUXERS,
+    "-protocol_whitelist",
+    "file",
+];
+
+/// The source path in a form ffmpeg understands: canonical Windows paths carry
+/// a `\\?\` verbatim prefix that it cannot open.
+fn ffmpeg_path(source: &Path) -> std::borrow::Cow<'_, Path> {
+    if cfg!(windows) {
+        if let Some(path) = source.to_str() {
+            if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
+                return PathBuf::from(format!(r"\\{unc}")).into();
+            }
+            if let Some(plain) = path.strip_prefix(r"\\?\") {
+                return Path::new(plain).into();
+            }
+        }
+    }
+    source.into()
+}
+
 async fn run_with_timeout(
     mut cmd: tokio::process::Command,
     secs: u64,
@@ -102,7 +130,8 @@ impl HlsTranscoder {
             "-of",
             "default=noprint_wrappers=1:nokey=1",
         ])
-        .arg(source);
+        .args(INPUT_RESTRICTIONS)
+        .arg(ffmpeg_path(source).as_os_str());
         let output = run_with_timeout(cmd, PROBE_TIMEOUT_SECS).await?;
 
         if !output.status.success() {
@@ -219,8 +248,10 @@ impl VideoTranscoder for HlsTranscoder {
             let tmp_path =
                 key_dir.join(format!(".{segment_index}.{}.tmp.ts", uuid::Uuid::new_v4()));
             let mut cmd = tokio::process::Command::new("ffmpeg");
-            cmd.args(["-v", "error", "-y", "-ss", &format!("{start_time}"), "-i"])
-                .arg(source)
+            cmd.args(["-v", "error", "-y", "-ss", &format!("{start_time}")])
+                .args(INPUT_RESTRICTIONS)
+                .arg("-i")
+                .arg(ffmpeg_path(source).as_os_str())
                 .args([
                     "-t",
                     &format!("{}", self.segment_duration),

@@ -31,7 +31,7 @@ impl Dav {
             .client
             .post(app.url("/api/tokens"))
             .bearer_auth(&jwt)
-            .json(&json!({ "name": "dav" }))
+            .json(&json!({ "name": "dav", "password": "supersecure1" }))
             .send()
             .await
             .unwrap()

@@ -4,6 +4,7 @@
 //! blake3 hash is persisted; lookups hash the presented token the same way.
 
 use deadpool_sqlite::Pool;
+use rusqlite::TransactionBehavior;
 use rusqlite::{params, OptionalExtension};
 use serde::Serialize;
 
@@ -102,7 +103,7 @@ pub async fn create_for_jwt_session(
     let jti = jti.to_string();
     let now = chrono::Utc::now().timestamp();
     db::interact(pool, move |conn| {
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let session_ok: i64 = tx.query_row(
             "SELECT COUNT(*) FROM sessions \
              WHERE id = ?1 AND jti = ?2 AND revoked_at IS NULL AND expires_at > ?3",

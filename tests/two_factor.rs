@@ -107,6 +107,7 @@ async fn two_factor_enable_login_and_recovery() {
         .client
         .post(app.url("/api/auth/2fa/setup"))
         .bearer_auth(&jwt)
+        .json(&serde_json::json!({ "password": "supersecure1" }))
         .send()
         .await
         .expect("Failed to start 2FA setup");
@@ -212,6 +213,7 @@ async fn disable_two_factor() {
         .client
         .post(app.url("/api/auth/2fa/setup"))
         .bearer_auth(&jwt)
+        .json(&serde_json::json!({ "password": "supersecure1" }))
         .send()
         .await
         .unwrap();
@@ -277,7 +279,7 @@ async fn api_token_cannot_manage_two_factor() {
         .client
         .post(app.url("/api/tokens"))
         .bearer_auth(&jwt)
-        .json(&serde_json::json!({ "name": "phone" }))
+        .json(&serde_json::json!({ "name": "phone", "password": "supersecure1" }))
         .send()
         .await
         .unwrap();
@@ -288,6 +290,7 @@ async fn api_token_cannot_manage_two_factor() {
         .client
         .post(app.url("/api/auth/2fa/setup"))
         .bearer_auth(token)
+        .json(&serde_json::json!({ "password": "supersecure1" }))
         .send()
         .await
         .expect("Failed to call setup");

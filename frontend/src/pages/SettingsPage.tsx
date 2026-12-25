@@ -103,6 +103,8 @@ export default function SettingsPage() {
   const [twoFactorEnabled, setTwoFactorEnabled] = useState<boolean | null>(null)
   const [twoFactorSetup, setTwoFactorSetup] = useState<TwoFactorSetup | null>(null)
   const [otpCode, setOtpCode] = useState('')
+  const [setupPassword, setSetupPassword] = useState('')
+  const [tokenPassword, setTokenPassword] = useState('')
   const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null)
   const [disablePassword, setDisablePassword] = useState('')
   const [disableCode, setDisableCode] = useState('')
@@ -141,7 +143,9 @@ export default function SettingsPage() {
     try {
       const res = await api.post<CreatedApiToken>('/api/tokens', {
         name: name.trim() || 'mobile',
+        password: tokenPassword,
       })
+      setTokenPassword('')
       setCreated(res)
       setCopied(false)
       setName('')
@@ -151,7 +155,7 @@ export default function SettingsPage() {
     } finally {
       setCreating(false)
     }
-  }, [creating, name, load])
+  }, [creating, name, tokenPassword, load])
 
   const handleRevoke = useCallback(
     async (id: number) => {
@@ -202,13 +206,16 @@ export default function SettingsPage() {
     setError(null)
     setNotice(null)
     try {
-      const res = await api.post<TwoFactorSetup>('/api/auth/2fa/setup')
+      const res = await api.post<TwoFactorSetup>('/api/auth/2fa/setup', {
+        password: setupPassword,
+      })
+      setSetupPassword('')
       setTwoFactorSetup(res)
       setRecoveryCodes(null)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to start 2FA setup')
     }
-  }, [])
+  }, [setupPassword])
 
   const handleEnable2fa = useCallback(async () => {
     setError(null)
@@ -220,11 +227,13 @@ export default function SettingsPage() {
       setTwoFactorSetup(null)
       setTwoFactorEnabled(true)
       setOtpCode('')
-      setNotice('Two-factor authentication enabled')
+      setNotice('Two-factor authentication enabled. Existing API tokens were revoked.')
+      setCreated(null)
+      await load()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to enable 2FA')
     }
-  }, [otpCode])
+  }, [otpCode, load])
 
   const handleDisable2fa = useCallback(async () => {
     setError(null)
@@ -319,9 +328,25 @@ export default function SettingsPage() {
           )}
 
           {twoFactorEnabled === false && !twoFactorSetup && (
-            <button type="button" onClick={() => void handleSetup2fa()} className={buttonClass}>
-              Set up 2FA
-            </button>
+            <div className="space-y-3">
+              <p className="text-[14px] text-ink-2">
+                Enabling 2FA revokes all existing API tokens.
+              </p>
+              <Field
+                value={setupPassword}
+                onChange={setSetupPassword}
+                placeholder="Current password"
+                type="password"
+              />
+              <button
+                type="button"
+                onClick={() => void handleSetup2fa()}
+                disabled={!setupPassword}
+                className={buttonClass}
+              >
+                Set up 2FA
+              </button>
+            </div>
           )}
 
           {twoFactorSetup && (
@@ -393,10 +418,16 @@ export default function SettingsPage() {
         <Section title="API Tokens" hint="For mobile clients: Authorization: Bearer rf_…">
           <div className="flex flex-col sm:flex-row gap-2">
             <Field value={name} onChange={setName} placeholder="Token name (e.g. phone)" />
+            <Field
+              value={tokenPassword}
+              onChange={setTokenPassword}
+              placeholder="Current password"
+              type="password"
+            />
             <button
               type="button"
               onClick={() => void handleCreate()}
-              disabled={creating}
+              disabled={creating || !tokenPassword}
               className={`${buttonClass} flex items-center justify-center gap-2`}
             >
               <Plus width={14} height={14} strokeWidth={2} />

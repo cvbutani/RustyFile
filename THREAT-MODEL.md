@@ -51,9 +51,10 @@ Tests (`tests/`), fixtures, `tmp-data/`, `test-data/` and `tmp-debug-tokens/` do
 - invariants:
   - I1 Protected routes run `require_auth` before handlers. Enforced: `src/api/middleware/auth.rs` `require_auth` via each module's `route_layer`.
   - I2 API tokens (`rf_` prefix) are validated by hash and expiry in `token_repo::find_valid_by_hash`. Enforced: `src/api/middleware/auth.rs` `authenticate_headers`.
-  - I3 Logged-out JWTs are rejected through the token blocklist. Enforced: `src/api/auth.rs` `validate_token` with `TokenBlocklist`.
+  - I3 Logged-out JWTs are rejected because their session row is revoked. Enforced: `src/api/middleware/auth.rs` `authenticate_headers` with `src/db/session_repo.rs`.
   - I4 Anonymous account creation is time-boxed to first-run setup. Enforced: `src/api/setup.rs` `create_admin` setup timeout check.
   - I5 Password verification is Argon2id with a dummy-hash fallback. Enforced: `src/api/auth.rs` `verify_user_password` and login handler.
+  - I15a Minting an API token or starting 2FA setup requires the password again, and enabling 2FA revokes API tokens. Enforced: `src/api/auth.rs` `reauthenticate`, `src/db/user_repo.rs`.
 - sinks: JWT signing/validation, password hashing, TOTP verification, cookie setting, token creation/deletion, media HMAC verification
 
 ### S2 File operations, uploads, downloads and media processing
@@ -65,6 +66,7 @@ Tests (`tests/`), fixtures, `tmp-data/`, `test-data/` and `tmp-debug-tokens/` do
   - I7 Signed media URLs use HMAC over the normalized path and expiry. Enforced: `src/services/media_sign.rs` `verify_media_signature`.
   - I8 File responses set restrictive headers (`X-Content-Type-Options: nosniff`, CSP with `script-src 'none'` where applicable). Enforced: `src/api/mod.rs` security headers and download response headers.
   - I9 Blocked upload extensions are rejected. Enforced: `src/services/file_ops.rs` `check_blocked_extension`.
+  - I9a ffmpeg/ffprobe open only container formats, never playlists or manifests, and only the `file` protocol. Enforced: `src/services/transcoder.rs` `INPUT_RESTRICTIONS`.
 - sinks: filesystem read/write/delete/canonicalize, zip/tar extraction, image decoding, ffmpeg subprocess, text extraction, response streaming
 
 ### S3 Metadata, search, sync, trash, versions, favorites and events

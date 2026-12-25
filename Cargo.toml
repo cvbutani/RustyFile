@@ -11,13 +11,15 @@ embed-frontend = ["dep:rust-embed"]
 [dependencies]
 axum = { version = "0.8", features = ["macros", "multipart"] }
 axum-extra = { version = "0.10", features = ["cookie"] }
-tower = { version = "0.5", features = ["timeout"] }
+tower = { version = "0.5", features = ["timeout", "util"] }
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["server-graceful", "service", "tokio"] }
 tower-http = { version = "0.6", features = ["cors", "compression-gzip", "compression-br", "trace", "set-header", "limit", "timeout"] }
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["io", "rt"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
-deadpool-sqlite = "0.9"
-jsonwebtoken = "9"
+rusqlite = { version = "0.43", features = ["bundled"] }
+deadpool-sqlite = "0.15"
+jsonwebtoken = { version = "10", features = ["rust_crypto"] }
 argon2 = "0.5"
 rand = "0.8"
 serde = { version = "1", features = ["derive"] }
@@ -44,7 +46,7 @@ futures-util = "0.3.32"
 http-body-util = "0.1"
 rust-embed = { version = "8", features = ["compression"], optional = true }
 async-trait = "0.1.89"
-zip = { version = "4.2.0", default-features = false, features = ["deflate"] }
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 flate2 = "1.1.9"
 tar = "0.4.46"
 sha2 = "0.10"
@@ -53,12 +55,15 @@ totp-rs = { version = "5", features = ["gen_secret", "otpauth"] }
 utoipa = { version = "5", features = ["axum_extras", "chrono"] }
 pdf-extract = "0.12.1"
 wait-timeout = "0.2"
-fs4 = "0.13"
+fs4 = "1"
 quick-xml = "0.41"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json", "cookies", "rustls-tls", "stream", "multipart"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 tempfile = "3"
 tokio-test = "0.4"
 

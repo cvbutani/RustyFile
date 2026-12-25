@@ -65,6 +65,21 @@ fn parse_trusted_proxies(config_value: &str) -> Vec<IpAddr> {
         .collect()
 }
 
+/// Rate-limit bucket for a client address. An IPv6 client usually controls a
+/// whole /64, so the prefix is limited rather than each address.
+pub(crate) fn rate_limit_key(ip: &str) -> String {
+    match ip.parse::<IpAddr>() {
+        Ok(IpAddr::V6(v6)) => match v6.to_ipv4_mapped() {
+            Some(v4) => v4.to_string(),
+            None => {
+                let s = v6.segments();
+                format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+            }
+        },
+        _ => ip.to_string(),
+    }
+}
+
 pub(crate) fn extract_client_ip(
     headers: &axum::http::HeaderMap,
     peer_addr: Option<SocketAddr>,

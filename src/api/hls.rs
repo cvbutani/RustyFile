@@ -118,6 +118,9 @@ pub(crate) async fn playlist(
             .unwrap_or(&resolved),
     );
 
+    // Cache the source only once the probe has accepted it, so the segment
+    // route never transcodes a file the playlist route rejected.
+    let m3u8 = state.transcoder.playlist(&resolved, &source_key).await?;
     state
         .hls_sources
         .insert(
@@ -125,11 +128,11 @@ pub(crate) async fn playlist(
             crate::state::HlsSource {
                 path: resolved.clone(),
                 rel_path: canonical_rel.clone(),
+                segment_count: m3u8.matches("#EXTINF").count() as u32,
             },
         )
         .await;
 
-    let m3u8 = state.transcoder.playlist(&resolved, &source_key).await?;
     let m3u8 = match (auth, signed) {
         (MediaAuth::SignedUrl, Some(signed)) => {
             rewrite_playlist_segments(&m3u8, &canonical_rel, signed.exp, signed.sig)
@@ -188,6 +191,11 @@ pub(crate) async fn segment(
         .get(&source_key)
         .await
         .ok_or_else(|| AppError::NotFound("Unknown HLS source".into()))?;
+
+    // Every index costs an ffmpeg run and a cache file: only serve real ones.
+    if segment_index >= source_path.segment_count {
+        return Err(AppError::NotFound("Segment out of range".into()));
+    }
 
     // A signed URL is scoped to one source path; never let it fetch segments
     // of a different cached source via its source_key.

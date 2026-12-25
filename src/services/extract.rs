@@ -59,6 +59,7 @@ pub fn maybe_run_pdf_worker() -> Option<i32> {
     let Some(path) = args.next() else {
         return Some(2);
     };
+    limit_worker_memory();
     let text = match pdf_extract::extract_text(Path::new(&path)) {
         Ok(text) => text.chars().take(MAX_EXTRACTED_CHARS).collect::<String>(),
         Err(_) => return Some(1),
@@ -70,6 +71,24 @@ pub fn maybe_run_pdf_worker() -> Option<i32> {
     }
     Some(0)
 }
+
+/// Caps the PDF worker's address space so a hostile document fails in the
+/// child instead of taking the server's memory.
+#[cfg(target_os = "linux")]
+fn limit_worker_memory() {
+    const MAX_BYTES: libc::rlim_t = 1024 * 1024 * 1024;
+    let limit = libc::rlimit {
+        rlim_cur: MAX_BYTES,
+        rlim_max: MAX_BYTES,
+    };
+    // SAFETY: `setrlimit` only reads the struct passed to it.
+    unsafe {
+        libc::setrlimit(libc::RLIMIT_AS, &limit);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn limit_worker_memory() {}
 
 #[cfg(not(test))]
 fn extract_pdf(path: &Path) -> Option<String> {
@@ -130,10 +149,13 @@ fn extract_ooxml(path: &Path, extension: &str) -> Option<String> {
         let Ok(mut entry) = archive.by_index(i) else {
             continue;
         };
-        if !wanted_xml(entry.name(), extension) {
+        let Ok(name) = entry.name().map(|name| name.into_owned()) else {
+            continue;
+        };
+        if !wanted_xml(&name, extension) {
             continue;
         }
-        if !seen_parts.insert(entry.name().to_string()) {
+        if !seen_parts.insert(name) {
             continue;
         }
         processed += 1;

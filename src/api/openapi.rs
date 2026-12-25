@@ -122,6 +122,7 @@ impl Modify for SecurityAddon {
         auth::RefreshResponse,
         auth::LogoutResponse,
         auth::ChangePasswordRequest,
+        auth::SetupTwoFactorRequest,
         auth::TwoFactorSetupResponse,
         auth::EnableTwoFactorRequest,
         auth::EnableTwoFactorResponse,

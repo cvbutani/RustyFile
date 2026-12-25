@@ -316,6 +316,16 @@
           "auth"
         ],
         "operationId": "setup_2fa",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetupTwoFactorRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "description": "Scan the URI with an authenticator app, then confirm with /2fa/enable",
@@ -2756,7 +2766,7 @@
           {
             "name": "Upload-Metadata",
             "in": "header",
-            "description": "Base64 key/value pairs; must include `filename`, may include `destination`",
+            "description": "Base64 key/value pairs; must include `filename`, may include the containing `destination` directory",
             "required": true,
             "schema": {
               "type": "string"
@@ -3433,7 +3443,8 @@
       "CreateTokenRequest": {
         "type": "object",
         "required": [
-          "name"
+          "name",
+          "password"
         ],
         "properties": {
           "expires_in_days": {
@@ -3447,6 +3458,10 @@
           },
           "name": {
             "type": "string"
+          },
+          "password": {
+            "type": "string",
+            "description": "The account password, re-entered."
           }
         }
       },
@@ -3942,6 +3957,18 @@
         "properties": {
           "setup_required": {
             "type": "boolean"
+          }
+        }
+      },
+      "SetupTwoFactorRequest": {
+        "type": "object",
+        "required": [
+          "password"
+        ],
+        "properties": {
+          "password": {
+            "type": "string",
+            "description": "The account password, re-entered."
           }
         }
       },

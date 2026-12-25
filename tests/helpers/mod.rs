@@ -44,6 +44,7 @@ impl TestApp {
             log_level: "warn".into(),
             log_format: "pretty".into(),
             jwt_expiry_hours: 2,
+            session_max_age_hours: 720,
             min_password_length: 10,
             setup_timeout_minutes: 5,
             cors_origins: "*".into(),

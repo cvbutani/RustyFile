@@ -6,6 +6,7 @@
 //! replay-safe, and lets logout revoke all descendants of one session.
 
 use deadpool_sqlite::Pool;
+use rusqlite::TransactionBehavior;
 use rusqlite::{params, OptionalExtension};
 
 use crate::db;
@@ -90,15 +91,24 @@ pub async fn rotate(
     new_jti: &str,
     new_expires_at: i64,
     now: i64,
+    max_age_hours: u64,
 ) -> Result<bool, AppError> {
+    // 0 disables the absolute limit.
+    let max_age = match max_age_hours {
+        0 => i64::MAX / 2,
+        hours => i64::try_from(hours.saturating_mul(3600))
+            .unwrap_or(i64::MAX / 2)
+            .min(i64::MAX / 2),
+    };
     let sid = sid.to_string();
     let old_jti = old_jti.to_string();
     let new_jti = new_jti.to_string();
     let changed = db::interact(pool, move |conn| {
         conn.execute(
-            "UPDATE sessions SET jti = ?1, expires_at = ?2 \
-             WHERE id = ?3 AND jti = ?4 AND revoked_at IS NULL AND expires_at > ?5",
-            params![new_jti, new_expires_at, sid, old_jti, now],
+            "UPDATE sessions SET jti = ?1, expires_at = MIN(?2, created_at + ?6) \
+             WHERE id = ?3 AND jti = ?4 AND revoked_at IS NULL AND expires_at > ?5 \
+               AND created_at + ?6 > ?5",
+            params![new_jti, new_expires_at, sid, old_jti, now, max_age],
         )
     })
     .await?;
@@ -133,7 +143,7 @@ pub async fn revoke_all_for_user(pool: &Pool, user_id: i64, now: i64) -> Result<
 /// Consumes a TOTP time step, rejecting reused or older steps atomically.
 pub async fn consume_totp_step(pool: &Pool, user_id: i64, step: i64) -> Result<bool, AppError> {
     db::interact(pool, move |conn| {
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let last: Option<i64> = tx
             .query_row(
                 "SELECT last_step FROM totp_state WHERE user_id = ?1",

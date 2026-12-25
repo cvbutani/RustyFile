@@ -5,7 +5,7 @@
 <p align="center">A fast, lightweight, self-hosted personal file drive built in Rust.</p>
 
 <p align="center">
-  <a href="https://github.com/zaakirio/RustyFile/actions/workflows/ci.yml"><img src="https://github.com/zaakirio/RustyFile/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/cvbutani/RustyFile/actions/workflows/ci.yml"><img src="https://github.com/cvbutani/RustyFile/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" /></a>
 </p>
 
@@ -59,7 +59,7 @@ Most self-hosted file browsers are written in Go or PHP. RustyFile takes a diffe
 ### Binary
 
 ```bash
-curl -fsSL https://github.com/zaakirio/RustyFile/releases/latest/download/rustyfile-linux-amd64.tar.gz | tar xz
+curl -fsSL https://github.com/cvbutani/RustyFile/releases/latest/download/rustyfile-linux-amd64.tar.gz | tar xz
 ./rustyfile --root ./my-files --port 8080
 # Visit http://localhost:8080 to create your owner account
 ```
@@ -71,7 +71,7 @@ docker run -d \
   -p 3060:3060 \
   -v /path/to/your/files:/data \
   -v rustyfile_data:/config \
-  rustyfile:latest
+  ghcr.io/cvbutani/rustyfile:latest
 # Visit http://localhost:3060
 ```
 
@@ -84,7 +84,7 @@ The auth cookie is `Secure` by default. To sign in over plain HTTP from another 
 ```yaml
 services:
   rustyfile:
-    image: rustyfile:latest
+    image: ghcr.io/cvbutani/rustyfile:latest
     ports:
       - "3060:3060"
     volumes:
@@ -99,7 +99,7 @@ volumes:
 ### From Source
 
 ```bash
-git clone https://github.com/zaakirio/RustyFile.git
+git clone https://github.com/cvbutani/RustyFile.git
 cd RustyFile
 make build
 ./target/release/rustyfile --root ./test-data --port 8080
@@ -185,7 +185,8 @@ CLI flags  >  Environment variables (RUSTYFILE_*)  >  config.toml  >  Defaults
 | `--secure-cookie` | `RUSTYFILE_SECURE_COOKIE` | `true` | Set Secure flag on auth cookies (disable for HTTP dev) |
 | `--blocked-upload-extensions` | `RUSTYFILE_BLOCKED_UPLOAD_EXTENSIONS` | *(empty)* | Blocked upload extensions (comma-separated, e.g. `.php,.sh,.exe`) |
 | `--api-rate-limit` | `RUSTYFILE_API_RATE_LIMIT` | `60` | Max requests per IP per minute for expensive endpoints (search, thumbs, HLS) |
-| `--api-token-expiry-days` | `RUSTYFILE_API_TOKEN_EXPIRY_DAYS` | `0` | Default lifetime for new API tokens (0 = never) |
+| `--api-token-expiry-days` | `RUSTYFILE_API_TOKEN_EXPIRY_DAYS` | `365` | Default lifetime for new API tokens (0 = never) |
+| `--session-max-age-hours` | `RUSTYFILE_SESSION_MAX_AGE_HOURS` | `720` | Longest a web session can be kept alive by refreshing (0 = no limit) |
 | `--changes-retention-days` | `RUSTYFILE_CHANGES_RETENTION_DAYS` | `30` | Days to keep the delta-sync change journal (0 = forever) |
 | `--trash-retention-days` | `RUSTYFILE_TRASH_RETENTION_DAYS` | `30` | Days to keep trashed items (0 = forever) |
 | `--max-versions-per-file` | `RUSTYFILE_MAX_VERSIONS_PER_FILE` | `10` | Maximum versions kept per file (0 = unlimited) |
@@ -238,11 +239,11 @@ Conditional writes: send `If-Match: <etag>` to overwrite only the version you la
 |--------|------|-------------|
 | `POST` | `/api/auth/password` | Change password (`{ current_password, new_password, revoke_tokens? }`, web session only) |
 | `GET` | `/api/auth/2fa/status` | `{ enabled: bool }` |
-| `POST` | `/api/auth/2fa/setup` | Start TOTP setup (returns secret + `otpauth://` URI) |
-| `POST` | `/api/auth/2fa/enable` | Confirm a code; returns recovery codes once |
+| `POST` | `/api/auth/2fa/setup` | Start TOTP setup (`{ password }`; returns secret + `otpauth://` URI) |
+| `POST` | `/api/auth/2fa/enable` | Confirm a code; returns recovery codes once and revokes API tokens |
 | `POST` | `/api/auth/2fa/disable` | Disable (password + TOTP or recovery code) |
 | `GET` | `/api/tokens` | List API tokens (prefix only) |
-| `POST` | `/api/tokens` | Create a token; plaintext returned once |
+| `POST` | `/api/tokens` | Create a token (`{ name, password, expires_in_days? }`); plaintext returned once |
 | `DELETE` | `/api/tokens/{id}` | Revoke a token |
 
 #### Search, Sync & Organization
@@ -329,7 +330,7 @@ Web UI:
 
 Mobile / API clients:
 1. Create a token in Settings (web UI)
-2. Authorization: Bearer rf_<token>  (no expiry by default)
+2. Authorization: Bearer rf_<token>  (expires after 365 days by default)
 3. Revoke with DELETE /api/tokens/{id} when the device is lost
 ```
 
@@ -437,7 +438,8 @@ frontend/                  -- React 19 + TypeScript + Vite + Tailwind CSS SPA
 - Explicit CORS method/header allowlist
 - Client IP extraction trusts only the rightmost X-Forwarded-For hop appended by a configured trusted proxy (all header lines are parsed; `X-Real-IP` is ignored)
 - HttpOnly, SameSite=Strict auth cookies with optional Secure flag
-- Per-IP rate limiting on login (10 attempts / 15 minutes) and expensive API endpoints
+- Per-IP rate limiting on login (10 attempts / 15 minutes; IPv6 per /64) and expensive API endpoints, plus a ceiling of 100 attempts per username that does not apply to clients that have signed in since the server started
+- `data_dir` and `cache_dir` must be outside the served root; the server refuses to start otherwise
 - Argon2 DoS protection via max password length (128)
 - Constant-time password verification (dummy hash fallback on missing user)
 - API tokens carry 256 bits of entropy, are stored only as blake3 hashes, and are revocable; they cannot mint tokens or change credentials

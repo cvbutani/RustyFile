@@ -388,6 +388,37 @@ async fn rename_prefix_moves_children_in_index() {
     assert_eq!(results.results[0].entry.path, "renamed/child.txt");
 }
 
+/// A case-only rename made while the server was off must not leave the old
+/// spelling in the index on case-insensitive filesystems.
+#[cfg(any(windows, target_os = "macos"))]
+#[tokio::test]
+async fn full_reindex_drops_the_old_spelling_of_a_renamed_file() {
+    let app = TestApp::spawn().await;
+    let token = app.create_admin().await;
+
+    std::fs::write(app.root_dir.path().join("quokka.txt"), b"x").unwrap();
+    app.reindex().await;
+    std::fs::rename(
+        app.root_dir.path().join("quokka.txt"),
+        app.root_dir.path().join("Quokka.txt"),
+    )
+    .unwrap();
+    app.reindex().await;
+
+    let body: serde_json::Value = app
+        .client
+        .get(app.url("/api/fs/search?q=quokka"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .expect("Failed to search")
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(body["total"], 1, "{body}");
+    assert_eq!(body["results"][0]["path"], "Quokka.txt");
+}
+
 #[tokio::test]
 async fn content_search_indexes_docx_text() {
     use std::io::Write;

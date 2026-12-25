@@ -148,6 +148,67 @@ async fn tus_rejects_blocked_extension_at_completion() {
     assert!(!app.root_dir.path().join("evil.php").exists());
 }
 
+#[tokio::test]
+async fn tus_upload_destination_is_the_containing_directory() {
+    let app = TestApp::spawn().await;
+    let token = app.create_admin().await;
+    let content = b"nested upload content";
+
+    let resp = app
+        .client
+        .post(app.url("/api/tus"))
+        .bearer_auth(&token)
+        .header("Upload-Length", content.len().to_string())
+        .header(
+            "Upload-Metadata",
+            format!(
+                "filename {},destination {}",
+                b64(b"note.txt"),
+                b64("Field Notes".as_bytes())
+            ),
+        )
+        .header("Tus-Resumable", "1.0.0")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 201);
+    let location = resp
+        .headers()
+        .get("location")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+
+    let resp = app
+        .client
+        .patch(app.url(&location))
+        .bearer_auth(&token)
+        .header("Upload-Offset", "0")
+        .header("Content-Type", "application/offset+octet-stream")
+        .body(content.to_vec())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 204);
+
+    let saved = app.root_dir.path().join("Field Notes").join("note.txt");
+    assert!(
+        saved.is_file(),
+        "upload should land inside the destination directory"
+    );
+    assert_eq!(std::fs::read(&saved).unwrap(), content);
+    assert!(
+        !app.root_dir
+            .path()
+            .join("Field Notes")
+            .join("note.txt")
+            .join("note.txt")
+            .exists(),
+        "destination must not be treated as a full file path"
+    );
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn tus_does_not_snapshot_through_symlink() {
@@ -328,6 +389,7 @@ async fn spawn_with_max_file_bytes(max_file_bytes: u64) -> TestApp {
         log_level: "warn".into(),
         log_format: "pretty".into(),
         jwt_expiry_hours: 2,
+        session_max_age_hours: 720,
         min_password_length: 10,
         setup_timeout_minutes: 5,
         cors_origins: "*".into(),
@@ -827,7 +889,7 @@ async fn tus_revoked_credential_at_completion_leaves_the_upload_retryable() {
         .client
         .post(app.url("/api/tokens"))
         .bearer_auth(&session)
-        .json(&serde_json::json!({ "name": "uploader" }))
+        .json(&serde_json::json!({ "name": "uploader", "password": "supersecure1" }))
         .send()
         .await
         .unwrap()

@@ -9,7 +9,6 @@ permissions:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}
 
 jobs:
   build-frontend:
@@ -66,6 +65,13 @@ jobs:
         with:
           name: frontend-dist
           path: frontend/dist/
+
+      # The release tag is the version: stamp it in before compiling.
+      - name: Set version from tag
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          sed -i "0,/^version = /s/^version = \"[^\"]*\"/version = \"${VERSION}\"/" Cargo.toml
+          sed -i "/^name = \"rustyfile\"/{n;s/\"[^\"]*\"/\"${VERSION}\"/}" Cargo.lock
 
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
@@ -168,6 +174,10 @@ jobs:
 
       - name: Make binaries executable
         run: chmod +x build/linux/*/rustyfile
+
+      # Image references must be lowercase; the repository name is not.
+      - name: Set image name
+        run: echo "IMAGE_NAME=${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
 
       - name: Log in to GHCR
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3

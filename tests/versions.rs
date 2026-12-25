@@ -215,3 +215,25 @@ async fn permanent_delete_removes_version_history() {
     assert_eq!(resp.status(), 200);
     assert!(list_versions(&app, &token, "gone.txt").await.is_empty());
 }
+
+/// Snapshots race with the search indexer and change journal writers. An insert
+/// that fails with SQLITE_BUSY silently loses that version.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_version_inserts_all_succeed() {
+    let app = TestApp::spawn().await;
+
+    let inserts: Vec<_> = (0..200)
+        .map(|i| {
+            let pool = app.db.clone();
+            tokio::spawn(async move {
+                let path = format!("file-{}.txt", i % 5);
+                rustyfile::db::version_repo::insert(&pool, &path, &format!("hash-{i}"), 1).await
+            })
+        })
+        .collect();
+
+    for insert in inserts {
+        let result = insert.await.expect("Insert task panicked");
+        assert!(result.is_ok(), "insert failed: {:?}", result.err());
+    }
+}

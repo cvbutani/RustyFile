@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import tus from 'tus-js-client'
+import { withSessionLock } from '../src/lib/session.ts'
 import { droppedFiles, progressPercent, startOrResume, uploadOptions } from '../src/lib/upload.ts'
 
 test('destination is the current folder, not the file path', () => {
@@ -17,7 +18,8 @@ test('destination is empty at the root', () => {
 /** Fake TUS server behind tus-js-client's HTTP stack. `hold` leaves a PATCH unanswered. */
 function fakeServer() {
   const log: string[] = []
-  const state = { offset: 0, length: 0, hold: false }
+  // `refuse` answers that many PATCHes with `refuseStatus`.
+  const state = { offset: 0, length: 0, hold: false, refuse: 0, refuseStatus: 401 }
   const httpStack = {
     getName: () => 'fake',
     createRequest(method: string, url: string) {
@@ -51,6 +53,10 @@ function fakeServer() {
               'Upload-Length': String(state.length),
             })
           }
+          if (state.refuse > 0) {
+            state.refuse--
+            return reply(state.refuseStatus, {})
+          }
           if (state.hold && state.offset > 0) return new Promise<never>(() => {})
           state.offset += body?.length ?? 0
           return reply(204, { 'Upload-Offset': String(state.offset) })
@@ -70,6 +76,8 @@ function makeUpload(bytes: number, server: ReturnType<typeof fakeServer>, done: 
     chunkSize: 4,
     httpStack: server.httpStack,
     onSuccess: done,
+    // Required: without it tus rethrows, catches its own throw and retries it.
+    onError: () => {},
   })
 }
 
@@ -122,4 +130,44 @@ test('dropped folders are not uploaded as empty files', () => {
     [file],
   )
   assert.deepEqual(droppedFiles({ files: [file] }), [file])
+})
+
+test('a chunk refused with 401 is retried from the server offset', async () => {
+  const server = fakeServer()
+  server.state.refuse = 1
+  let done = false
+  startOrResume(null, () => makeUpload(10, server, () => (done = true)))
+  await settle()
+
+  assert.deepEqual(server.log, ['POST', 'PATCH 0', 'HEAD', 'PATCH 0', 'PATCH 4', 'PATCH 8'])
+  assert.equal(done, true)
+})
+
+test('no request leaves while a session refresh is in flight', async () => {
+  const server = fakeServer()
+  let finishRefresh = () => {}
+  const refresh = withSessionLock(() => new Promise<void>((resolve) => (finishRefresh = resolve)))
+  let done = false
+  startOrResume(null, () => makeUpload(4, server, () => (done = true)))
+  await settle()
+  assert.deepEqual(server.log, [])
+
+  finishRefresh()
+  await refresh
+  await settle()
+  assert.equal(done, true)
+})
+
+test('other statuses keep the tus default retry rule', () => {
+  const { onShouldRetry } = uploadOptions('', 'a.bin')
+  const error = (status: number) =>
+    ({ originalResponse: { getStatus: () => status } }) as unknown as tus.DetailedError
+  for (const status of [400, 403, 404, 409, 413, 423, 460, 500, 503]) {
+    assert.equal(
+      onShouldRetry(error(status)),
+      tus.defaultOptions.onShouldRetry!(error(status), 0, {} as tus.UploadOptions),
+      String(status),
+    )
+  }
+  assert.equal(onShouldRetry(error(401)), true)
 })

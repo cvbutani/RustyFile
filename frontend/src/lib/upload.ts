@@ -1,4 +1,6 @@
-// Upload logic kept free of React and of value imports so `node --test` can load it.
+// Upload logic kept free of React so `node --test` can load it.
+import type { DetailedError } from 'tus-js-client'
+import { withSessionLock } from './session.ts'
 
 /** tus options for a file going into `folder` ('' is the root). The server joins folder + filename. */
 export function uploadOptions(folder: string, filename: string) {
@@ -7,7 +9,21 @@ export function uploadOptions(folder: string, filename: string) {
     retryDelays: [0, 1000, 3000, 5000, 10000],
     chunkSize: 5 * 1024 * 1024,
     metadata: { filename, destination: folder },
+    // The cookie is read when a request leaves, so hold it during a session refresh.
+    onBeforeRequest: () => withSessionLock(async () => {}),
+    onShouldRetry: shouldRetry,
   }
+}
+
+/**
+ * The tus default, plus 401: a request that crossed a session refresh succeeds
+ * with the new cookie. `retryDelays` bounds the attempts when the session is gone.
+ */
+function shouldRetry(error: DetailedError): boolean {
+  const status = error.originalResponse?.getStatus() ?? 0
+  const clientError = status >= 400 && status < 500
+  const retryable = !clientError || status === 401 || status === 409 || status === 423
+  return retryable && globalThis.navigator?.onLine !== false
 }
 
 /**

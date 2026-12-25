@@ -4,6 +4,7 @@ import { NavArrowLeft, NavArrowRight } from 'iconoir-react'
 import { api, ApiClientError } from '../api/client'
 import { encodeFsPath, extractFsPath } from '../lib/paths'
 import { languageLabel } from '../lib/editorLanguage'
+import { editableText } from '../lib/editorText'
 import Breadcrumbs from '../components/Breadcrumbs'
 import CodeEditor from '../components/CodeEditor'
 import Loading from '../components/Loading'
@@ -22,6 +23,8 @@ export default function EditorPage() {
 
   const [originalContent, setOriginalContent] = useState('')
   const [content, setContent] = useState('')
+  // The path whose text is in the editor. Only that may be saved.
+  const [loadedPath, setLoadedPath] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -51,13 +54,19 @@ export default function EditorPage() {
       setLoading(true)
       setError(null)
       setConflict(false)
+      setLoadedPath(null)
       try {
         const info = await api.get<FileInfo & { etag?: string }>(`/api/fs/${encodeFsPath(filePath)}?content=true`)
         if (!cancelled) {
-          const text = info.content ?? ''
+          const text = editableText(info)
+          if (text === null) {
+            setError('This file cannot be edited as text.')
+            return
+          }
           setOriginalContent(text)
           setContent(text)
           setEtag(info.etag ?? null)
+          setLoadedPath(filePath)
         }
       } catch (err) {
         if (!cancelled) {
@@ -73,7 +82,7 @@ export default function EditorPage() {
 
   // Save handler
   const save = useCallback(async (ifMatch: string | null) => {
-    if (saving) return
+    if (saving || loadedPath !== filePath) return
     setSaving(true)
     setError(null)
     try {
@@ -86,7 +95,7 @@ export default function EditorPage() {
     } finally {
       setSaving(false)
     }
-  }, [filePath, content, saving])
+  }, [filePath, loadedPath, content, saving])
 
   const handleSave = useCallback(() => save(etag), [save, etag])
 
@@ -111,9 +120,9 @@ export default function EditorPage() {
     return () => window.removeEventListener('keydown', handler)
   }, [handleSave])
 
-  if (loading) return <Loading />
+  if (loading || (!error && loadedPath !== filePath)) return <Loading />
 
-  if (error && !content && !originalContent) {
+  if (loadedPath !== filePath) {
     return (
       <div role="alert" className="flex-1 flex flex-col items-center justify-center gap-4 px-6 text-center">
         <p className="font-display font-semibold text-[30px] leading-tight">Couldn't open this file</p>

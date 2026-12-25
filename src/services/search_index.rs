@@ -1,10 +1,10 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use deadpool_sqlite::Pool;
-use rusqlite::params;
+use rusqlite::{params, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
 use crate::services::file_ops::FileEntry;
@@ -247,34 +247,35 @@ impl SearchIndexer {
     }
 }
 
-#[async_trait::async_trait]
-impl SearchIndex for SearchIndexer {
-    async fn full_reindex(&self) -> anyhow::Result<()> {
-        let root = self.canonical_root.clone();
+const BATCH_SIZE: usize = 200;
+/// A batch is also flushed once it holds this much extracted text.
+const BATCH_CONTENT_BYTES: usize = 8 * 1024 * 1024;
 
-        let entries: Vec<IndexEntry> =
-            tokio::task::spawn_blocking(move || walk_tree(&root)).await??;
+fn placeholders(count: usize) -> String {
+    vec!["?"; count].join(",")
+}
 
-        let entry_count = entries.len();
-
+impl SearchIndexer {
+    /// Upserts one batch of new or changed entries in a single transaction.
+    async fn write_batch(&self, batch: Vec<IndexEntry>) -> anyhow::Result<()> {
         crate::db::interact(&self.db, move |conn| {
-            let tx = conn.transaction()?;
-
-            // Collect all live paths for the stale-entry cleanup pass.
-            let all_paths: HashSet<&str> = entries.iter().map(|e| e.rel_path.as_str()).collect();
-
-            const BATCH_SIZE: usize = 500;
-
-            // Prepare once and reuse across all rows; re-parsing the INSERT
-            // per entry dominates the insert cost otherwise.
-            {
-                let mut stmt = tx.prepare(
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // Every batch path, new ones included: the watcher may have
+            // indexed one while the walk was running.
+            let paths: Vec<&str> = batch.iter().map(|e| e.rel_path.as_str()).collect();
+            tx.execute(
+                &format!(
+                    "DELETE FROM files_fts WHERE path IN ({})",
+                    placeholders(paths.len())
+                ),
+                rusqlite::params_from_iter(paths),
+            )?;
+            for entry in &batch {
+                tx.execute(
                     "INSERT OR REPLACE INTO file_index \
                      (path, name, is_dir, size, modified, mime_type, extension, indexed_at) \
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
-                )?;
-                for entry in &entries {
-                    stmt.execute(params![
+                    params![
                         entry.rel_path,
                         entry.name,
                         entry.is_dir as i32,
@@ -282,58 +283,88 @@ impl SearchIndex for SearchIndexer {
                         entry.modified,
                         entry.mime_type,
                         entry.extension,
-                    ])?;
+                    ],
+                )?;
+                if let Some(ref content) = entry.content {
+                    tx.execute(
+                        "INSERT INTO files_fts (path, content) VALUES (?1, ?2)",
+                        params![entry.rel_path, content],
+                    )?;
                 }
             }
-
-            // Batch-delete stale entries: SELECT all DB paths, collect stale
-            // ones, then delete in batched IN-clauses instead of N individual
-            // DELETE statements.
-            {
-                let mut stmt = tx.prepare("SELECT path FROM file_index")?;
-                let stale_paths: Vec<String> = stmt
-                    .query_map([], |row| row.get::<_, String>(0))?
-                    .filter_map(|r| r.ok())
-                    .filter(|p| !all_paths.contains(p.as_str()))
-                    .collect();
-                drop(stmt);
-
-                for chunk in stale_paths.chunks(BATCH_SIZE) {
-                    let placeholders: String = chunk
-                        .iter()
-                        .enumerate()
-                        .map(|(i, _)| format!("?{}", i + 1))
-                        .collect::<Vec<_>>()
-                        .join(",");
-                    let sql = format!("DELETE FROM file_index WHERE path IN ({placeholders})");
-                    let params: Vec<&dyn rusqlite::types::ToSql> = chunk
-                        .iter()
-                        .map(|s| s as &dyn rusqlite::types::ToSql)
-                        .collect();
-                    tx.execute(&sql, params.as_slice())?;
-                }
-            }
-
-            // Rebuild the content index from scratch within the same
-            // transaction so it can never drift from file_index (renames,
-            // stale rows, missed watcher events).
-            {
-                tx.execute("DELETE FROM files_fts", [])?;
-                let mut stmt =
-                    tx.prepare("INSERT INTO files_fts (path, content) VALUES (?1, ?2)")?;
-                for entry in &entries {
-                    if let Some(ref content) = entry.content {
-                        stmt.execute(params![entry.rel_path, content])?;
-                    }
-                }
-            }
-
             tx.commit()?;
             Ok(())
         })
         .await?;
+        Ok(())
+    }
+}
 
-        tracing::info!("Search index: full reindex complete ({entry_count} entries)");
+#[async_trait::async_trait]
+impl SearchIndex for SearchIndexer {
+    async fn full_reindex(&self) -> anyhow::Result<()> {
+        // What the index already holds, so unchanged files are not re-read.
+        // FTS rows without an index row are dropped first.
+        let known: HashMap<String, (i64, String)> = crate::db::interact(&self.db, |conn| {
+            conn.execute(
+                "DELETE FROM files_fts WHERE path NOT IN (SELECT path FROM file_index)",
+                [],
+            )?;
+            let mut stmt = conn.prepare("SELECT path, size, modified FROM file_index")?;
+            let rows = stmt
+                .query_map([], |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))?
+                .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+            Ok(rows)
+        })
+        .await?;
+
+        // The walk hands over small batches, so memory stays bounded and each
+        // write transaction is short.
+        let root = self.canonical_root.clone();
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<IndexEntry>>(1);
+        let walker = tokio::task::spawn_blocking(move || walk_tree(&root, &known, &tx));
+
+        let mut changed = 0usize;
+        while let Some(batch) = rx.recv().await {
+            changed += batch.len();
+            self.write_batch(batch).await?;
+        }
+        let seen = walker.await??;
+
+        let root = self.canonical_root.clone();
+        crate::db::interact(&self.db, move |conn| {
+            let stale: Vec<String> = {
+                let mut stmt = conn.prepare("SELECT path FROM file_index")?;
+                let rows = stmt
+                    .query_map([], |row| row.get::<_, String>(0))?
+                    .filter_map(|r| r.ok())
+                    // The disk check spares files created after the walk passed.
+                    .filter(|p| {
+                        !seen.contains(p)
+                            && root
+                                .join(p)
+                                .symlink_metadata()
+                                .map_or(true, |m| m.is_symlink())
+                    })
+                    .collect();
+                rows
+            };
+            for chunk in stale.chunks(BATCH_SIZE) {
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let marks = placeholders(chunk.len());
+                for table in ["file_index", "files_fts"] {
+                    tx.execute(
+                        &format!("DELETE FROM {table} WHERE path IN ({marks})"),
+                        rusqlite::params_from_iter(chunk),
+                    )?;
+                }
+                tx.commit()?;
+            }
+            Ok(())
+        })
+        .await?;
+
+        tracing::info!("Search index: full reindex complete ({changed} entries updated)");
         Ok(())
     }
 
@@ -513,7 +544,7 @@ impl SearchIndex for SearchIndexer {
             )?;
 
             let children_pattern = format!("{}/%", escaped_old);
-            let old_prefix_len = old.len() as i64;
+            let old_prefix_len = old.chars().count() as i64;
 
             conn.execute(
                 "UPDATE file_index \
@@ -774,118 +805,158 @@ impl SearchIndex for SearchIndexer {
 /// guards against pathologically deep directory trees.
 const MAX_WALK_DEPTH: usize = 64;
 
-fn walk_tree(root: &Path) -> anyhow::Result<Vec<IndexEntry>> {
-    let mut entries = Vec::new();
-    walk_dir_recursive(root, root, &mut entries, 0)?;
-    Ok(entries)
+/// Walks `root`, sending new and changed entries in batches. Returns every
+/// path seen.
+fn walk_tree(
+    root: &Path,
+    known: &HashMap<String, (i64, String)>,
+    sink: &tokio::sync::mpsc::Sender<Vec<IndexEntry>>,
+) -> anyhow::Result<HashSet<String>> {
+    let mut walk = Walk {
+        root,
+        known,
+        sink,
+        seen: HashSet::new(),
+        batch: Vec::new(),
+        batch_bytes: 0,
+    };
+    walk.dir(root, 0)?;
+    walk.flush()?;
+    Ok(walk.seen)
 }
 
-fn walk_dir_recursive(
-    root: &Path,
-    dir: &Path,
-    entries: &mut Vec<IndexEntry>,
-    depth: usize,
-) -> anyhow::Result<()> {
-    if depth >= MAX_WALK_DEPTH {
-        tracing::warn!(
-            "Skipping {}: max walk depth ({MAX_WALK_DEPTH}) reached",
-            dir.display()
-        );
-        return Ok(());
+struct Walk<'a> {
+    root: &'a Path,
+    known: &'a HashMap<String, (i64, String)>,
+    sink: &'a tokio::sync::mpsc::Sender<Vec<IndexEntry>>,
+    seen: HashSet<String>,
+    batch: Vec<IndexEntry>,
+    batch_bytes: usize,
+}
+
+impl Walk<'_> {
+    fn flush(&mut self) -> anyhow::Result<()> {
+        if !self.batch.is_empty() {
+            self.batch_bytes = 0;
+            self.sink
+                .blocking_send(std::mem::take(&mut self.batch))
+                .map_err(|_| anyhow::anyhow!("index writer stopped"))?;
+        }
+        Ok(())
     }
 
-    let read_dir = match std::fs::read_dir(dir) {
-        Ok(rd) => rd,
-        Err(e) => {
-            tracing::warn!("Skipping unreadable directory {}: {e}", dir.display());
+    fn dir(&mut self, dir: &Path, depth: usize) -> anyhow::Result<()> {
+        if depth >= MAX_WALK_DEPTH {
+            tracing::warn!(
+                "Skipping {}: max walk depth ({MAX_WALK_DEPTH}) reached",
+                dir.display()
+            );
             return Ok(());
         }
-    };
 
-    for entry in read_dir {
-        let entry = match entry {
-            Ok(e) => e,
+        let read_dir = match std::fs::read_dir(dir) {
+            Ok(rd) => rd,
             Err(e) => {
-                tracing::warn!("Skipping directory entry: {e}");
-                continue;
+                tracing::warn!("Skipping unreadable directory {}: {e}", dir.display());
+                return Ok(());
             }
         };
 
-        let path = entry.path();
+        for entry in read_dir {
+            let entry = match entry {
+                Ok(e) => e,
+                Err(e) => {
+                    tracing::warn!("Skipping directory entry: {e}");
+                    continue;
+                }
+            };
 
-        // file_type() never follows symlinks; skip them entirely so symlink
-        // cycles cannot recurse forever and out-of-root targets are never
-        // indexed.
-        match entry.file_type() {
-            Ok(ft) if ft.is_symlink() => continue,
-            Ok(_) => {}
-            Err(e) => {
-                tracing::warn!("Skipping {}: {e}", path.display());
-                continue;
+            let path = entry.path();
+
+            // file_type() never follows symlinks; skip them entirely so symlink
+            // cycles cannot recurse forever and out-of-root targets are never
+            // indexed.
+            match entry.file_type() {
+                Ok(ft) if ft.is_symlink() => continue,
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!("Skipping {}: {e}", path.display());
+                    continue;
+                }
+            }
+
+            let metadata = match entry.metadata() {
+                Ok(m) => m,
+                Err(e) => {
+                    tracing::warn!("Skipping {}: {e}", path.display());
+                    continue;
+                }
+            };
+
+            let is_dir = metadata.is_dir();
+            let size = if is_dir { 0 } else { metadata.len() };
+
+            let modified: DateTime<Utc> = metadata
+                .modified()
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
+                .into();
+
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+
+            let rel_path = crate::services::file_ops::relative_path_string(
+                path.strip_prefix(self.root).unwrap_or(&path),
+            );
+
+            self.seen.insert(rel_path.clone());
+            let modified = modified.to_rfc3339();
+            let previous = self.known.get(&rel_path);
+            let unchanged = previous.is_some_and(|(s, m)| *s == size as i64 && *m == modified);
+
+            if !unchanged {
+                let extension = if is_dir {
+                    None
+                } else {
+                    path.extension()
+                        .map(|e| e.to_string_lossy().into_owned().to_ascii_lowercase())
+                };
+
+                let mime_type = if is_dir {
+                    None
+                } else {
+                    mime_guess::from_path(&path).first().map(|m| m.to_string())
+                };
+
+                let content = if is_dir {
+                    None
+                } else {
+                    read_indexable_content(&path, size, extension.as_deref())
+                };
+                self.batch_bytes += content.as_ref().map_or(0, String::len);
+                self.batch.push(IndexEntry {
+                    rel_path,
+                    name,
+                    is_dir,
+                    size,
+                    modified,
+                    mime_type,
+                    extension,
+                    content,
+                });
+                if self.batch.len() >= BATCH_SIZE || self.batch_bytes >= BATCH_CONTENT_BYTES {
+                    self.flush()?;
+                }
+            }
+
+            if is_dir {
+                self.dir(&path, depth + 1)?;
             }
         }
 
-        let metadata = match entry.metadata() {
-            Ok(m) => m,
-            Err(e) => {
-                tracing::warn!("Skipping {}: {e}", path.display());
-                continue;
-            }
-        };
-
-        let is_dir = metadata.is_dir();
-        let size = if is_dir { 0 } else { metadata.len() };
-
-        let modified: DateTime<Utc> = metadata
-            .modified()
-            .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
-            .into();
-
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-
-        let rel_path = crate::services::file_ops::relative_path_string(
-            path.strip_prefix(root).unwrap_or(&path),
-        );
-
-        let extension = if is_dir {
-            None
-        } else {
-            path.extension()
-                .map(|e| e.to_string_lossy().into_owned().to_ascii_lowercase())
-        };
-
-        let mime_type = if is_dir {
-            None
-        } else {
-            mime_guess::from_path(&path).first().map(|m| m.to_string())
-        };
-
-        let content = if is_dir {
-            None
-        } else {
-            read_indexable_content(&path, size, extension.as_deref())
-        };
-
-        entries.push(IndexEntry {
-            rel_path,
-            name,
-            is_dir,
-            size,
-            modified: modified.to_rfc3339(),
-            mime_type,
-            extension,
-            content,
-        });
-
-        if is_dir {
-            walk_dir_recursive(root, &path, entries, depth + 1)?;
-        }
+        Ok(())
     }
-
-    Ok(())
 }
 
 #[cfg(test)]

@@ -15,6 +15,9 @@ use rustyfile::state::{AppState, SetupGuard};
 /// Login attempts allowed per IP within the window.
 const LOGIN_LIMITER_BURST: u32 = 10;
 const LOGIN_LIMITER_WINDOW_SECS: u64 = 15 * 60;
+/// Attempts against one username across all clients. Deliberately far above
+/// the per-client limit, so a single client cannot lock the owner out.
+const PASSWORD_LIMITER_BURST: u32 = 100;
 
 /// Fallback API rate limit when the configured value is zero.
 const API_LIMITER_FALLBACK: u32 = 60;
@@ -114,13 +117,15 @@ async fn main() -> anyhow::Result<()> {
             .expect("Root directory must exist and be accessible"),
     );
     tracing::info!(canonical_root = %canonical_root.display(), "Root path canonicalized");
+    ensure_outside_root(&canonical_root, &config.data_dir, "data_dir")?;
+    ensure_outside_root(&canonical_root, &config.cache_dir, "cache_dir")?;
 
     let login_limiter = rustyfile::state::new_rate_limiter(
         std::num::NonZeroU32::new(LOGIN_LIMITER_BURST).unwrap(),
         LOGIN_LIMITER_WINDOW_SECS,
     );
     let password_limiter = rustyfile::state::new_rate_limiter(
-        std::num::NonZeroU32::new(LOGIN_LIMITER_BURST).unwrap(),
+        std::num::NonZeroU32::new(PASSWORD_LIMITER_BURST).unwrap(),
         LOGIN_LIMITER_WINDOW_SECS,
     );
     let account_limiter = rustyfile::state::new_rate_limiter(
@@ -303,6 +308,7 @@ async fn main() -> anyhow::Result<()> {
     {
         let limiters = vec![
             state.login_limiter.clone(),
+            state.password_limiter.clone(),
             state.account_limiter.clone(),
             state.api_limiter.clone(),
         ];
@@ -316,11 +322,13 @@ async fn main() -> anyhow::Result<()> {
     let listener = TcpListener::bind(&addr).await?;
     tracing::info!("Listening on http://{addr}");
 
-    axum::serve(
+    tokio::spawn(shutdown_signal(shutdown_token.clone()));
+    rustyfile::server::serve(
         listener,
-        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        app,
+        shutdown_token,
+        rustyfile::server::HEADER_READ_TIMEOUT,
     )
-    .with_graceful_shutdown(shutdown_signal(shutdown_token))
     .await?;
 
     tracing::info!("Server shut down gracefully");
@@ -342,6 +350,19 @@ fn init_logging(config: &AppConfig) {
             tracing_subscriber::fmt().with_env_filter(env_filter).init();
         }
     }
+}
+
+/// The data and cache directories hold the signing secrets and other users'
+/// deleted files: served from inside the root they could be downloaded.
+fn ensure_outside_root(root: &std::path::Path, dir: &str, name: &str) -> anyhow::Result<()> {
+    let resolved = std::path::Path::new(dir).canonicalize()?;
+    anyhow::ensure!(
+        !resolved.starts_with(root),
+        "{name} ({}) must not be inside the served root ({})",
+        resolved.display(),
+        root.display()
+    );
+    Ok(())
 }
 
 async fn cleanup_orphan_temp_files(root: &str) {

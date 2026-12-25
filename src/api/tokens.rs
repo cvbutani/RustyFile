@@ -4,7 +4,11 @@
 //! its blake3 hash is stored. All routes require an authenticated principal
 //! (session JWT from the web UI, or an existing token).
 
+use std::net::SocketAddr;
+
+use axum::extract::ConnectInfo;
 use axum::extract::{Extension, Path, State};
+use axum::http::HeaderMap;
 use axum::http::StatusCode;
 use axum::middleware;
 use axum::routing::{delete, get};
@@ -63,6 +67,8 @@ pub(crate) struct CreatedTokenView {
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub(crate) struct CreateTokenRequest {
     name: String,
+    /// The account password, re-entered.
+    password: String,
     /// Lifetime in days. Omitted uses the configured default; 0 = never.
     expires_in_days: Option<u64>,
 }
@@ -118,6 +124,8 @@ async fn list_tokens(
 )]
 async fn create_token(
     State(state): State<AppState>,
+    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Extension(user): Extension<user_repo::User>,
     Extension(principal): Extension<Principal>,
     Json(body): Json<CreateTokenRequest>,
@@ -129,6 +137,7 @@ async fn create_token(
             "API token creation requires a web session".into(),
         ));
     }
+    crate::api::auth::reauthenticate(&state, &headers, peer_addr, user.id, &body.password).await?;
     require_fresh_principal(&state, &principal).await?;
     let (sid, jti) = match &principal {
         Principal::Jwt { sid, jti, .. } => (sid.clone(), jti.clone()),
@@ -210,7 +219,7 @@ async fn revoke_token(
     if token_repo::revoke(&state.db, user.id, id).await? {
         tracing::info!(token_id = id, "API token revoked");
         if let Err(e) = crate::state::rotate_media_secret(&state).await {
-            tracing::warn!("Failed to rotate media secret after token revoke: {e}");
+            tracing::error!("Failed to persist media secret after token revoke: {e}");
         }
         Ok(StatusCode::NO_CONTENT)
     } else {

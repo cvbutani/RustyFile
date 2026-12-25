@@ -1,4 +1,6 @@
+use std::collections::HashSet;
 use std::net::SocketAddr;
+use std::sync::{LazyLock, Mutex};
 
 use argon2::{Argon2, PasswordHash, PasswordVerifier};
 use axum::extract::{ConnectInfo, Extension, State};
@@ -195,6 +197,28 @@ pub(crate) struct LogoutResponse {
     message: String,
 }
 
+/// Cap on remembered (username, client) pairs.
+const MAX_KNOWN_CLIENTS: usize = 256;
+
+/// Clients that have completed a sign-in since the server started.
+static KNOWN_CLIENTS: LazyLock<Mutex<HashSet<(String, String)>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+fn is_known_client(client: &(String, String)) -> bool {
+    KNOWN_CLIENTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(client)
+}
+
+fn remember_client(client: (String, String)) {
+    let mut known = KNOWN_CLIENTS.lock().unwrap_or_else(|e| e.into_inner());
+    if known.len() >= MAX_KNOWN_CLIENTS {
+        known.clear();
+    }
+    known.insert(client);
+}
+
 #[utoipa::path(
     post,
     path = "/api/auth/login",
@@ -215,18 +239,12 @@ async fn login(
     let client_ip =
         crate::api::extract_client_ip(&headers, Some(peer_addr), &state.config.trusted_proxies);
 
-    if state.login_limiter.check_key(&client_ip).is_err() {
-        tracing::warn!(client_ip = %client_ip, "Login rate limit exceeded");
-        return Err(AppError::TooManyRequests(
-            "Too many login attempts. Please try again later.".into(),
-        ));
-    }
-
     if state
-        .password_limiter
-        .check_key(&format!("pw:{}", body.username.to_lowercase()))
+        .login_limiter
+        .check_key(&crate::api::rate_limit_key(&client_ip))
         .is_err()
     {
+        tracing::warn!(client_ip = %client_ip, "Login rate limit exceeded");
         return Err(AppError::TooManyRequests(
             "Too many login attempts. Please try again later.".into(),
         ));
@@ -245,17 +263,28 @@ async fn login(
         ));
     }
 
+    // The cross-client ceiling skips clients that already signed in to this
+    // account, so a distributed guessing run cannot lock the owner out of them.
+    let client = (
+        body.username.to_lowercase(),
+        crate::api::rate_limit_key(&client_ip),
+    );
+    if !is_known_client(&client)
+        && state
+            .password_limiter
+            .check_key(&format!("pw:{}", body.username.to_lowercase()))
+            .is_err()
+    {
+        return Err(AppError::TooManyRequests(
+            "Too many login attempts. Please try again later.".into(),
+        ));
+    }
+
     let maybe_user = user_repo::find_by_username(&state.db, &body.username).await?;
 
     match maybe_user {
         Some(user) => {
-            let parsed_hash = PasswordHash::new(&user.password_hash)
-                .map_err(|e| AppError::Internal(format!("Password hash parse error: {e}")))?;
-
-            if Argon2::default()
-                .verify_password(body.password.as_bytes(), &parsed_hash)
-                .is_err()
-            {
+            if !verify_user_password(&user, &body.password).await? {
                 return Err(AppError::Unauthorized(
                     "Invalid username or password".into(),
                 ));
@@ -300,6 +329,8 @@ async fn login(
                 state.config.secure_cookie,
             );
 
+            remember_client(client);
+
             Ok((
                 StatusCode::OK,
                 [(axum::http::header::SET_COOKIE, cookie)],
@@ -308,8 +339,7 @@ async fn login(
         }
         None => {
             // Constant-time failure: verify against pre-hashed dummy.
-            let parsed = PasswordHash::new(&state.dummy_hash).expect("Dummy hash is valid PHC");
-            let _ = Argon2::default().verify_password(body.password.as_bytes(), &parsed);
+            verify_hash(&body.password, &state.dummy_hash).await?;
 
             Err(AppError::Unauthorized(
                 "Invalid username or password".into(),
@@ -327,7 +357,7 @@ async fn login(
 async fn logout(
     State(state): State<AppState>,
     headers: HeaderMap,
-) -> impl axum::response::IntoResponse {
+) -> Result<impl axum::response::IntoResponse, AppError> {
     // Only a valid, active session JWT can revoke anything; arbitrary or
     // unauthenticated token strings must not mutate server state.
     if let Ok(token) = extract_token(&headers) {
@@ -337,19 +367,14 @@ async fn logout(
             {
                 let now = chrono::Utc::now().timestamp();
                 // Only the currently active key may revoke the session family;
-                // an already-rotated jti must not log the owner out.
-                if session_repo::is_current(&state.db, &claims.sid, &claims.jti, now)
-                    .await
-                    .unwrap_or(false)
+                // an already-rotated jti must not log the owner out. A failed
+                // revocation is an error: reporting success would leave a
+                // live session behind.
+                if session_repo::is_current(&state.db, &claims.sid, &claims.jti, now).await?
+                    && session_repo::revoke(&state.db, &claims.sid, claims.sub, now).await?
                 {
-                    match session_repo::revoke(&state.db, &claims.sid, claims.sub, now).await {
-                        Ok(true) => {
-                            if let Err(e) = crate::state::rotate_media_secret(&state).await {
-                                tracing::warn!("Failed to rotate media secret on logout: {e}");
-                            }
-                        }
-                        Ok(false) => {}
-                        Err(e) => tracing::warn!("Failed to revoke session on logout: {e}"),
+                    if let Err(e) = crate::state::rotate_media_secret(&state).await {
+                        tracing::error!("Failed to persist media secret on logout: {e}");
                     }
                 }
             }
@@ -361,12 +386,12 @@ async fn logout(
     if state.config.secure_cookie {
         clear_cookie.push_str("; Secure");
     }
-    (
+    Ok((
         [(axum::http::header::SET_COOKIE, clear_cookie)],
         Json(LogoutResponse {
             message: "Logged out".into(),
         }),
-    )
+    ))
 }
 
 #[utoipa::path(
@@ -390,12 +415,9 @@ async fn refresh(
     if !session_repo::is_current(&state.db, &claims.sid, &claims.jti, now).await? {
         // Presenting a stale rotated key for an existing session family is
         // rotation reuse: revoke the family so a thief's descendant key dies.
-        if session_repo::revoke(&state.db, &claims.sid, claims.sub, now)
-            .await
-            .unwrap_or(false)
-        {
+        if session_repo::revoke(&state.db, &claims.sid, claims.sub, now).await? {
             if let Err(e) = crate::state::rotate_media_secret(&state).await {
-                tracing::warn!("Failed to rotate media secret on refresh reuse: {e}");
+                tracing::error!("Failed to persist media secret on refresh reuse: {e}");
             }
         }
         return Err(AppError::Unauthorized(
@@ -415,6 +437,7 @@ async fn refresh(
         &new_jti,
         new_expires_at,
         now,
+        state.config.session_max_age_hours,
     )
     .await?
     {
@@ -556,13 +579,7 @@ async fn verify_recovery_code(
     let candidates = user_repo::unused_recovery_codes(&state.db, user_id).await?;
 
     for (id, hash) in candidates {
-        let Ok(parsed) = PasswordHash::new(&hash) else {
-            continue;
-        };
-        if Argon2::default()
-            .verify_password(code.as_bytes(), &parsed)
-            .is_ok()
-        {
+        if verify_hash(code, &hash).await? {
             return user_repo::mark_recovery_code_used(&state.db, id).await;
         }
     }
@@ -570,12 +587,67 @@ async fn verify_recovery_code(
     Ok(false)
 }
 
-fn verify_user_password(user: &user_repo::User, password: &str) -> Result<bool, AppError> {
-    let parsed = PasswordHash::new(&user.password_hash)
-        .map_err(|e| AppError::Internal(format!("Password hash parse error: {e}")))?;
-    Ok(Argon2::default()
-        .verify_password(password.as_bytes(), &parsed)
-        .is_ok())
+/// Argon2 is deliberately expensive: run it off the async workers, a few at a
+/// time, so a burst of attempts cannot stall the server or exhaust memory.
+static ARGON2_PERMITS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
+async fn verify_hash(password: &str, hash: &str) -> Result<bool, AppError> {
+    let _permit = ARGON2_PERMITS
+        .acquire()
+        .await
+        .map_err(|_| AppError::Internal("Password verifier unavailable".into()))?;
+    let password = password.to_string();
+    let hash = hash.to_string();
+    tokio::task::spawn_blocking(move || {
+        let parsed = PasswordHash::new(&hash)
+            .map_err(|e| AppError::Internal(format!("Password hash parse error: {e}")))?;
+        Ok(Argon2::default()
+            .verify_password(password.as_bytes(), &parsed)
+            .is_ok())
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("Password verify task failed: {e}")))?
+}
+
+async fn verify_user_password(user: &user_repo::User, password: &str) -> Result<bool, AppError> {
+    verify_hash(password, &user.password_hash).await
+}
+
+/// Requires the owner's password again before an action that would let a
+/// stolen session keep access. Fails with 403 so clients do not treat a
+/// mistyped password as an expired session.
+pub(crate) async fn reauthenticate(
+    state: &AppState,
+    headers: &HeaderMap,
+    peer_addr: SocketAddr,
+    user_id: i64,
+    password: &str,
+) -> Result<(), AppError> {
+    let client_ip =
+        crate::api::extract_client_ip(headers, Some(peer_addr), &state.config.trusted_proxies);
+    if state
+        .login_limiter
+        .check_key(&crate::api::rate_limit_key(&client_ip))
+        .is_err()
+        || state
+            .account_limiter
+            .check_key(&format!("reauth:{user_id}"))
+            .is_err()
+    {
+        return Err(AppError::TooManyRequests(
+            "Too many attempts. Please try again later.".into(),
+        ));
+    }
+    if password.len() > state.config.max_password_length {
+        return Err(AppError::Forbidden("Password is incorrect".into()));
+    }
+    let user = user_repo::find_by_id(&state.db, user_id)
+        .await?
+        .ok_or_else(|| AppError::Unauthorized("User not found".into()))?;
+    if !verify_user_password(&user, password).await? {
+        return Err(AppError::Forbidden("Password is incorrect".into()));
+    }
+    Ok(())
 }
 
 fn generate_recovery_code() -> String {
@@ -618,7 +690,10 @@ async fn change_password(
 
     let client_ip =
         crate::api::extract_client_ip(&headers, Some(peer_addr), &state.config.trusted_proxies);
-    if state.login_limiter.check_key(&client_ip).is_err()
+    if state
+        .login_limiter
+        .check_key(&crate::api::rate_limit_key(&client_ip))
+        .is_err()
         || state
             .account_limiter
             .check_key(&format!("pw-reauth:{}", user.id))
@@ -641,7 +716,7 @@ async fn change_password(
     let fresh_user = user_repo::find_by_id(&state.db, user.id)
         .await?
         .ok_or_else(|| AppError::Unauthorized("User not found".into()))?;
-    if !verify_user_password(&fresh_user, &body.current_password)? {
+    if !verify_user_password(&fresh_user, &body.current_password).await? {
         return Err(AppError::Unauthorized(
             "Current password is incorrect".into(),
         ));
@@ -674,7 +749,7 @@ async fn change_password(
     // revocation is now always performed.
     let _ = body.revoke_tokens;
     if let Err(e) = crate::state::rotate_media_secret(&state).await {
-        tracing::warn!("Failed to rotate media secret on password change: {e}");
+        tracing::error!("Failed to persist media secret on password change: {e}");
     }
 
     Ok(StatusCode::NO_CONTENT)
@@ -687,10 +762,17 @@ pub(crate) struct TwoFactorSetupResponse {
     otpauth_uri: String,
 }
 
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub(crate) struct SetupTwoFactorRequest {
+    /// The account password, re-entered.
+    password: String,
+}
+
 #[utoipa::path(
     post,
     path = "/api/auth/2fa/setup",
     tag = "auth",
+    request_body = SetupTwoFactorRequest,
     security(("bearer_auth" = [])),
     responses(
         (status = 200, body = TwoFactorSetupResponse, description = "Scan the URI with an authenticator app, then confirm with /2fa/enable"),
@@ -701,10 +783,15 @@ pub(crate) struct TwoFactorSetupResponse {
 )]
 async fn setup_2fa(
     State(state): State<AppState>,
+    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Extension(user): Extension<user_repo::User>,
     Extension(principal): Extension<Principal>,
+    Json(body): Json<SetupTwoFactorRequest>,
 ) -> Result<Json<TwoFactorSetupResponse>, AppError> {
     require_jwt(&principal)?;
+    reauthenticate(&state, &headers, peer_addr, user.id, &body.password).await?;
+    require_fresh_principal(&state, &principal).await?;
 
     if let Some(existing) = user_repo::get_2fa(&state.db, user.id).await? {
         if existing.enabled {
@@ -762,7 +849,11 @@ async fn enable_2fa(
 
     let client_ip =
         crate::api::extract_client_ip(&headers, Some(peer_addr), &state.config.trusted_proxies);
-    if state.login_limiter.check_key(&client_ip).is_err() {
+    if state
+        .login_limiter
+        .check_key(&crate::api::rate_limit_key(&client_ip))
+        .is_err()
+    {
         return Err(AppError::TooManyRequests(
             "Too many verification attempts. Please try again later.".into(),
         ));
@@ -808,7 +899,7 @@ async fn enable_2fa(
 
     // A security-setting change invalidates pre-existing sessions and signed URLs.
     if let Err(e) = crate::state::rotate_media_secret(&state).await {
-        tracing::warn!("Failed to rotate media secret on 2FA enable: {e}");
+        tracing::error!("Failed to persist media secret on 2FA enable: {e}");
     }
 
     Ok(Json(EnableTwoFactorResponse { recovery_codes }))
@@ -848,7 +939,10 @@ async fn disable_2fa(
     let client_ip =
         crate::api::extract_client_ip(&headers, Some(peer_addr), &state.config.trusted_proxies);
     let account_key = format!("2fa-disable:{}", user.id);
-    if state.login_limiter.check_key(&client_ip).is_err()
+    if state
+        .login_limiter
+        .check_key(&crate::api::rate_limit_key(&client_ip))
+        .is_err()
         || state.account_limiter.check_key(&account_key).is_err()
     {
         return Err(AppError::TooManyRequests(
@@ -865,7 +959,7 @@ async fn disable_2fa(
     let fresh_user = user_repo::find_by_id(&state.db, user.id)
         .await?
         .ok_or_else(|| AppError::Unauthorized("User not found".into()))?;
-    if !verify_user_password(&fresh_user, &body.password)? {
+    if !verify_user_password(&fresh_user, &body.password).await? {
         return Err(AppError::Unauthorized("Password is incorrect".into()));
     }
 
@@ -902,7 +996,7 @@ async fn disable_2fa(
         ));
     }
     if let Err(e) = crate::state::rotate_media_secret(&state).await {
-        tracing::warn!("Failed to rotate media secret on 2FA disable: {e}");
+        tracing::error!("Failed to persist media secret on 2FA disable: {e}");
     }
 
     Ok(StatusCode::NO_CONTENT)

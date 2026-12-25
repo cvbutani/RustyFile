@@ -54,7 +54,11 @@ pub(crate) async fn sign_media(
     }
 
     let now = now_unix();
-    let ttl = clamp_ttl(query.ttl_secs);
+    let mut ttl = clamp_ttl(query.ttl_secs);
+    // A signed URL must not outlive the credential that minted it.
+    if let Some(expires_at) = principal.expires_at() {
+        ttl = ttl.min(expires_at.saturating_sub(now));
+    }
     let secret = state.media_secret_bytes();
     require_fresh_principal(&state, &principal).await?;
     let (expires_at, sig) = sign_media_path(&secret, path, now, ttl);

@@ -10,12 +10,44 @@ const HASH_PREFIX_LEN: usize = 24;
 const MAX_PLAYLIST_DURATION_SECS: f64 = 24.0 * 60.0 * 60.0;
 const PROBE_TIMEOUT_SECS: u64 = 30;
 const SEGMENT_TIMEOUT_SECS: u64 = 120;
+/// Container demuxers ffmpeg may use on user files. Playlist and manifest
+/// demuxers (`hls`, `concat`, `dash`, ...) are left out on purpose: they open
+/// other files named inside the input, which would escape the storage root.
+const ALLOWED_DEMUXERS: &str = "mov,matroska,avi,mpegts,mpeg,flv,asf,ogg,wav,mp3,aac,flac";
+/// Options that must precede every user-supplied ffmpeg/ffprobe input.
+const INPUT_RESTRICTIONS: [&str; 4] = [
+    "-format_whitelist",
+    ALLOWED_DEMUXERS,
+    "-protocol_whitelist",
+    "file",
+];
+
+/// The source path in a form ffmpeg understands: canonical Windows paths carry
+/// a `\\?\` verbatim prefix that it cannot open.
+fn ffmpeg_path(source: &Path) -> std::borrow::Cow<'_, Path> {
+    if cfg!(windows) {
+        if let Some(path) = source.to_str() {
+            if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
+                return PathBuf::from(format!(r"\\{unc}")).into();
+            }
+            if let Some(plain) = path.strip_prefix(r"\\?\") {
+                return Path::new(plain).into();
+            }
+        }
+    }
+    source.into()
+}
 
 async fn run_with_timeout(
     mut cmd: tokio::process::Command,
     secs: u64,
 ) -> Result<std::process::Output, TranscodeError> {
     cmd.kill_on_drop(true);
+    // `spawn` inherits the parent's streams unless told otherwise, which would
+    // leave the captured output empty.
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
     let child = cmd.spawn().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             TranscodeError::FfmpegNotFound
@@ -84,12 +116,16 @@ impl HlsTranscoder {
             "-of",
             "default=noprint_wrappers=1:nokey=1",
         ])
-        .arg(source);
+        .args(INPUT_RESTRICTIONS)
+        .arg(ffmpeg_path(source).as_os_str());
         let output = run_with_timeout(cmd, PROBE_TIMEOUT_SECS).await?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            tracing::error!("ffprobe failed: {}", &stderr[..stderr.len().min(512)]);
+            tracing::error!(
+                "ffprobe failed: {}",
+                stderr.chars().take(512).collect::<String>()
+            );
             return Err(TranscodeError::ProbeFailed);
         }
 
@@ -201,8 +237,10 @@ impl VideoTranscoder for HlsTranscoder {
             let tmp_path =
                 key_dir.join(format!(".{segment_index}.{}.tmp.ts", uuid::Uuid::new_v4()));
             let mut cmd = tokio::process::Command::new("ffmpeg");
-            cmd.args(["-y", "-ss", &format!("{start_time}"), "-i"])
-                .arg(source)
+            cmd.args(["-y", "-ss", &format!("{start_time}")])
+                .args(INPUT_RESTRICTIONS)
+                .arg("-i")
+                .arg(ffmpeg_path(source).as_os_str())
                 .args([
                     "-t",
                     &format!("{}", self.segment_duration),
@@ -231,7 +269,7 @@ impl VideoTranscoder for HlsTranscoder {
                 let stderr = String::from_utf8_lossy(&output.stderr);
                 tracing::error!(
                     "ffmpeg transcode failed: {}",
-                    &stderr[..stderr.len().min(512)]
+                    stderr.chars().take(512).collect::<String>()
                 );
                 let _ = tokio::fs::remove_file(&tmp_path).await;
                 return Err(TranscodeError::TranscodeFailed);

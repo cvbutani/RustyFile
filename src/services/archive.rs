@@ -17,6 +17,8 @@ use crate::error::AppError;
 pub(crate) const MAX_EXTRACT_TOTAL_BYTES: u64 = 10 * 1024 * 1024 * 1024; // 10 GiB
 /// Zip-bomb guard: uncompressed bytes a single entry may produce.
 pub(crate) const MAX_EXTRACT_ENTRY_BYTES: u64 = 4 * 1024 * 1024 * 1024; // 4 GiB
+/// Free space an extraction must leave on the destination volume.
+const FREE_SPACE_MARGIN_BYTES: u64 = 512 * 1024 * 1024;
 /// Zip-bomb guard: maximum number of entries in an archive.
 pub(crate) const MAX_EXTRACT_ENTRIES: usize = 100_000;
 
@@ -369,17 +371,27 @@ fn promote_staged(staging: &Path, dest: &Path) -> Result<(), AppError> {
 /// Tracks the running uncompressed total across all entries.
 struct ExtractBudget {
     total: u64,
+    /// Total cap for this extraction: the fixed limit or the free space left.
+    max_total: u64,
 }
 
 impl ExtractBudget {
-    fn new() -> Self {
-        Self { total: 0 }
+    fn new(dest: &Path) -> Self {
+        // Leave a margin so an extraction cannot fill the disk.
+        let max_total = fs4::available_space(dest).map_or(MAX_EXTRACT_TOTAL_BYTES, |free| {
+            MAX_EXTRACT_TOTAL_BYTES.min(free - (free / 10).min(FREE_SPACE_MARGIN_BYTES))
+        });
+        Self {
+            total: 0,
+            max_total,
+        }
     }
 
     /// Copies one entry's bytes to `out`, enforcing per-entry and total caps
     /// on the actual decompressed stream.
     fn copy_entry<R: Read, W: Write>(&mut self, reader: R, out: &mut W) -> Result<(), AppError> {
-        let entry_allowance = MAX_EXTRACT_ENTRY_BYTES.min(MAX_EXTRACT_TOTAL_BYTES - self.total);
+        let entry_allowance =
+            MAX_EXTRACT_ENTRY_BYTES.min(self.max_total.saturating_sub(self.total));
 
         // Read one byte past the allowance to detect overflow.
         let written =
@@ -387,7 +399,8 @@ impl ExtractBudget {
 
         if written > entry_allowance {
             return Err(AppError::BadRequest(format!(
-                "Archive exceeds extraction limits ({MAX_EXTRACT_ENTRY_BYTES} bytes per entry, {MAX_EXTRACT_TOTAL_BYTES} bytes total)"
+                "Archive exceeds extraction limits ({MAX_EXTRACT_ENTRY_BYTES} bytes per entry, {} bytes total)",
+                self.max_total
             )));
         }
 
@@ -544,7 +557,7 @@ fn extract_zip_into(
         return Err(entry_count_error());
     }
 
-    let mut budget = ExtractBudget::new();
+    let mut budget = ExtractBudget::new(staging);
     let mut written = 0usize;
 
     for index in 0..archive.len() {
@@ -556,9 +569,13 @@ fn extract_zip_into(
             continue;
         }
 
-        let Some(rel) = sanitize_entry_path(entry.name())? else {
+        let name = entry
+            .name()
+            .map_err(|e| AppError::BadRequest(format!("Invalid zip entry name: {e}")))?;
+        let Some(rel) = sanitize_entry_path(&name)? else {
             continue;
         };
+        drop(name);
 
         if entry.is_dir() {
             create_private_dir(&staging.join(&rel)).map_err(AppError::Io)?;
@@ -580,7 +597,7 @@ fn extract_tar_gz_into(
     let decoder = flate2::read::GzDecoder::new(BufReader::new(file));
     let mut archive = tar::Archive::new(decoder);
 
-    let mut budget = ExtractBudget::new();
+    let mut budget = ExtractBudget::new(staging);
     let mut written = 0usize;
     let mut seen = 0usize;
 

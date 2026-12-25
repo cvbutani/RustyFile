@@ -9,7 +9,7 @@ async fn create_token(app: &TestApp, jwt: &str, name: &str) -> serde_json::Value
         .client
         .post(app.url("/api/tokens"))
         .bearer_auth(jwt)
-        .json(&serde_json::json!({ "name": name }))
+        .json(&serde_json::json!({ "name": name, "password": "supersecure1" }))
         .send()
         .await
         .expect("Failed to create token");
@@ -159,7 +159,7 @@ async fn api_token_cannot_create_tokens() {
         .client
         .post(app.url("/api/tokens"))
         .bearer_auth(token)
-        .json(&serde_json::json!({ "name": "second" }))
+        .json(&serde_json::json!({ "name": "second", "password": "supersecure1" }))
         .send()
         .await
         .expect("Failed to send request");
@@ -175,7 +175,7 @@ async fn token_name_is_required() {
         .client
         .post(app.url("/api/tokens"))
         .bearer_auth(&jwt)
-        .json(&serde_json::json!({ "name": "   " }))
+        .json(&serde_json::json!({ "name": "   ", "password": "supersecure1" }))
         .send()
         .await
         .expect("Failed to send request");

@@ -20,7 +20,11 @@ pub async fn api_rate_limit(
         &state.config.trusted_proxies,
     );
 
-    if state.api_limiter.check_key(&client_ip).is_err() {
+    if state
+        .api_limiter
+        .check_key(&crate::api::rate_limit_key(&client_ip))
+        .is_err()
+    {
         return Err(AppError::TooManyRequests(
             "Rate limit exceeded. Please slow down.".into(),
         ));

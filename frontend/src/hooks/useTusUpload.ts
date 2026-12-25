@@ -3,6 +3,7 @@ import * as tus from 'tus-js-client'
 import { api, ApiClientError } from '../api/client'
 import { encodeFsPath } from '../lib/paths'
 import {
+  hasUnfinishedUploads,
   isNameConflict,
   progressPercent,
   startOrResume,
@@ -381,6 +382,18 @@ export function useTusUpload({
   const hasActive = items.some(
     (i) => i.status === 'uploading' || i.status === 'queued',
   )
+
+  // Reloading or closing drops the queue, so the browser asks first.
+  const unfinished = hasUnfinishedUploads(items, preparing > 0)
+  useEffect(() => {
+    if (!unfinished) return
+    const warn = (e: BeforeUnloadEvent) => {
+      e.preventDefault()
+      e.returnValue = true // Older browsers ignore preventDefault here.
+    }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [unfinished])
 
   return {
     items,

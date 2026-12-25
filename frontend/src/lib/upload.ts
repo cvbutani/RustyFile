@@ -51,6 +51,11 @@ export function startOrResume<T extends { start(): void }>(existing: T | null, c
   return upload
 }
 
+/** True while leaving the page would lose an upload. */
+export function hasUnfinishedUploads(items: { status: string }[], preparing: boolean): boolean {
+  return preparing || items.some((i) => !['complete', 'error', 'skipped'].includes(i.status))
+}
+
 export function progressPercent(uploaded: number, total: number): number {
   return total > 0 ? Math.round((uploaded / total) * 100) : 100
 }

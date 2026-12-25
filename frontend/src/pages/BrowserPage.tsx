@@ -139,6 +139,7 @@ export default function BrowserPage() {
     setActionError(null)
     try {
       await deleteItem(pendingDelete)
+      refreshRef.current.rerunSearch()
       setPendingDelete(null)
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Failed to delete item')

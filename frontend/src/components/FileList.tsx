@@ -107,7 +107,7 @@ export default function FileList({
     <div className="flex-1 flex flex-col min-h-0">
       <ListingControls sort={sort} onSortChange={changeSort} view={view} onViewChange={setView} />
 
-      <div ref={scrollRef} className="flex-1 overflow-y-auto pb-24 md:pb-0">
+      <div ref={scrollRef} className="flex-1 overflow-y-auto pb-36 md:pb-0">
         {listing.truncated && (
           <p role="status" className="px-4 md:px-6 py-2.5 border-b border-rule bg-surface text-[14px] text-ink-2">
             This folder is too large to list in full. Only {listing.total ?? listing.items.length} items are

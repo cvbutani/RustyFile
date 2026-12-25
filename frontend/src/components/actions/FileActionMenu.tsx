@@ -7,15 +7,22 @@ import { menuPosition } from '../../lib/menuPosition'
 import { iconButton } from '../../lib/ui'
 import { useFileActions } from './context'
 
+interface FileActionMenuProps {
+  entry: FileEntry
+  className?: string
+  /** Actions of this row only, listed after the registry's. */
+  extra?: FileAction[]
+}
+
 /** "More actions" button for one entry. Renders nothing when no action applies. */
-export default function FileActionMenu({ entry, className = '' }: { entry: FileEntry; className?: string }) {
+export default function FileActionMenu({ entry, className = '', extra = [] }: FileActionMenuProps) {
   const { actions, invoke } = useFileActions()
   const [open, setOpen] = useState(false)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const menuId = useId()
 
   const entries = [entry]
-  const available = applicableActions(actions, entries)
+  const available = applicableActions([...actions, ...extra], entries)
   if (available.length === 0) return null
 
   return (

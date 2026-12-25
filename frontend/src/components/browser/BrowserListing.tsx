@@ -41,7 +41,7 @@ export default function BrowserListing({
   }
 
   return (
-    <div className="flex-1 overflow-y-auto">
+    <div className="flex-1 overflow-y-auto pb-36 md:pb-0">
       {search.loading ? (
         <Loading label="Searching" fill={false} />
       ) : search.error ? (
@@ -65,6 +65,7 @@ export default function BrowserListing({
                 selectMode={false}
                 onToggleSelect={() => {}}
                 showFullPath
+                selectable={false}
               />
               {entry.snippet && <SearchSnippet snippet={entry.snippet} />}
             </div>

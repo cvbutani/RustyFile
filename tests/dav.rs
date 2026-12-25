@@ -828,11 +828,11 @@ async fn locks_expire_and_go_with_their_file() {
     let dav = Dav::new().await;
     let request = dav
         .req("LOCK", "/a")
-        .header("Timeout", "Second-1")
+        .header("Timeout", "Second-5")
         .body(LOCKINFO);
     assert_eq!(status(request).await, 201);
     assert_eq!(dav.put("/a", "x").await, 423);
-    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(5100)).await;
     assert_eq!(dav.put("/a", "x").await, 204);
 
     let (_, token) = dav.lock("/a").await;

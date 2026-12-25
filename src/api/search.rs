@@ -28,6 +28,9 @@ pub(crate) async fn search(
     if query.q.is_empty() {
         return Err(AppError::BadRequest("Search query 'q' is required".into()));
     }
+    if let Some(path) = &query.path {
+        crate::services::file_ops::reject_parent_segments(path)?;
+    }
     let results = state.search_indexer.search(query).await?;
     Ok(Json(results))
 }

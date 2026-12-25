@@ -153,3 +153,30 @@ async fn missing_files_outside_spa_routes_return_404() {
         assert_eq!(resp.status(), 404, "{path}");
     }
 }
+
+/// With WebDAV off, a sync client must not mistake the SPA page for success.
+#[tokio::test]
+async fn non_get_requests_never_get_the_spa() {
+    let app = TestApp::spawn().await;
+
+    for method in [
+        "PUT", "DELETE", "POST", "PATCH", "PROPFIND", "MKCOL", "MOVE", "LOCK",
+    ] {
+        for path in ["/dav/a.txt", "/dav/", "/browse/a.txt", "/"] {
+            let method = reqwest::Method::from_bytes(method.as_bytes()).unwrap();
+            let resp = app
+                .client
+                .request(method.clone(), app.url(path))
+                .body("data")
+                .send()
+                .await
+                .expect("Failed to send request");
+
+            assert_eq!(resp.status(), 405, "{method} {path}");
+            assert_eq!(resp.headers()["allow"], "GET, HEAD", "{method} {path}");
+        }
+    }
+
+    let resp = app.client.head(app.url("/browse")).send().await.unwrap();
+    assert_eq!(resp.status(), 200);
+}

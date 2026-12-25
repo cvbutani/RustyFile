@@ -52,7 +52,8 @@ pub(crate) async fn copy_path(
     overwrite: bool,
 ) -> Result<Transferred, AppError> {
     let source = resolve_source(state, source).await?;
-    reject_parent_components(destination)?;
+    // `file_name` and `parent` below would silently drop a `..`.
+    file_ops::reject_parent_segments(destination)?;
     let destination = Path::new(destination);
     let name = destination
         .file_name()
@@ -78,7 +79,6 @@ pub(crate) async fn destination_folder(
     state: &AppState,
     destination: &str,
 ) -> Result<PathBuf, AppError> {
-    reject_parent_components(destination)?;
     let folder = file_ops::safe_resolve(&state.canonical_root, destination)?;
     let metadata = tokio::fs::metadata(&folder)
         .await
@@ -327,22 +327,7 @@ pub(crate) async fn record_write(state: &AppState, target: &Path, rel: &str, cre
     });
 }
 
-/// `safe_resolve` drops `..`, which would act on a different item than the one
-/// named.
-fn reject_parent_components(path: &str) -> Result<(), AppError> {
-    if Path::new(path)
-        .components()
-        .any(|c| c == Component::ParentDir)
-    {
-        return Err(AppError::BadRequest(
-            "Invalid path: '..' is not allowed".into(),
-        ));
-    }
-    Ok(())
-}
-
 async fn resolve_source(state: &AppState, user_path: &str) -> Result<Source, AppError> {
-    reject_parent_components(user_path)?;
     let root = &*state.canonical_root;
     let path = file_ops::safe_resolve(root, user_path)?;
     if path == *root {

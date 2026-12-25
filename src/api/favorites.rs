@@ -163,6 +163,7 @@ pub(crate) async fn remove_favorite(
     State(state): State<AppState>,
     Path(path): Path<String>,
 ) -> Result<StatusCode, AppError> {
+    file_ops::reject_parent_segments(&path)?;
     db::interact(&state.db, move |conn| {
         conn.execute("DELETE FROM favorites WHERE path = ?1", params![path])?;
         Ok(())

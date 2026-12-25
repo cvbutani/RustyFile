@@ -381,8 +381,8 @@ fn challenge(dav: &Dav, headers: &HeaderMap, peer: SocketAddr) -> Response {
 // ── Paths ────────────────────────────────────────────────────────────────────
 
 /// Decodes one path segment, once. Anything that could name something other
-/// than a plain child is refused, not repaired: `safe_resolve` drops `..`,
-/// which would act on a different file than the one named.
+/// than a plain child is refused, not repaired: repairing it would act on a
+/// different file than the one named.
 fn decode_segment(raw: &str) -> Result<String, StatusCode> {
     const BAD: StatusCode = StatusCode::BAD_REQUEST;
     let mut bytes = Vec::with_capacity(raw.len());

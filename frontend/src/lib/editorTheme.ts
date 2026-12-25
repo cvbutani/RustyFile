@@ -1,19 +1,17 @@
 import { EditorView } from '@codemirror/view'
-import { syntaxHighlighting } from '@codemirror/language'
-import { oneDarkHighlightStyle } from '@codemirror/theme-one-dark'
+import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
+import { tags as t } from '@lezer/highlight'
 import type { Extension } from '@codemirror/state'
 
 /**
- * CodeMirror theme matching the app's dark neo-brutalist palette
- * (see tailwind.css @theme). Chrome (backgrounds, gutters, selection,
- * cursor) uses the app colors; token colors come from the proven
- * one-dark highlight style, which reads well on the near-black background.
+ * CodeMirror theme on the Foundry tokens (see tailwind.css), so it follows
+ * the light/dark scheme without reconfiguring the editor.
  */
 const chrome = EditorView.theme(
   {
     '&': {
-      backgroundColor: 'var(--color-background)',
-      color: 'var(--color-text-main)',
+      backgroundColor: 'var(--f-code-surface)',
+      color: 'var(--f-ink)',
       fontSize: '13px',
       height: '100%',
     },
@@ -23,80 +21,91 @@ const chrome = EditorView.theme(
     },
     '.cm-content': {
       padding: '16px 0',
-      caretColor: 'var(--color-primary)',
+      caretColor: 'var(--f-accent)',
     },
     '.cm-line': {
       padding: '0 16px',
     },
     '.cm-cursor, .cm-dropCursor': {
-      borderLeftColor: 'var(--color-primary)',
+      borderLeftColor: 'var(--f-accent)',
     },
     '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection':
       {
-        backgroundColor: 'rgba(247, 96, 21, 0.30)',
+        backgroundColor: 'var(--f-accent-tint)',
       },
     '.cm-activeLine': {
-      backgroundColor: 'rgba(242, 242, 242, 0.04)',
+      backgroundColor: 'transparent',
     },
     '.cm-gutters': {
-      backgroundColor: 'var(--color-surface)',
-      color: 'var(--color-muted)',
-      borderRight: '1px solid var(--color-borders)',
+      backgroundColor: 'var(--f-surface)',
+      color: 'var(--f-ink-3)',
+      borderRight: '1px solid var(--f-rule)',
     },
     '.cm-lineNumbers .cm-gutterElement': {
       minWidth: '40px',
       padding: '0 8px 0 4px',
     },
     '.cm-activeLineGutter': {
-      backgroundColor: 'var(--color-surface-high)',
-      color: 'var(--color-text-main)',
+      backgroundColor: 'var(--f-surface-raised)',
+      color: 'var(--f-ink)',
     },
     '.cm-matchingBracket, &.cm-focused .cm-matchingBracket': {
-      backgroundColor: 'rgba(247, 96, 21, 0.25)',
-      outline: '1px solid var(--color-primary)',
+      backgroundColor: 'var(--f-accent-tint)',
+      outline: '1px solid var(--f-accent)',
     },
     '.cm-nonmatchingBracket, &.cm-focused .cm-nonmatchingBracket': {
-      backgroundColor: 'rgba(228, 83, 1, 0.15)',
+      backgroundColor: 'var(--f-accent-tint)',
     },
     '.cm-searchMatch': {
-      backgroundColor: 'rgba(255, 181, 153, 0.25)',
-      outline: '1px solid var(--color-outline)',
+      backgroundColor: 'var(--f-accent-tint)',
+      outline: '1px solid var(--f-rule-strong)',
     },
     '.cm-searchMatch.cm-searchMatch-selected': {
-      backgroundColor: 'rgba(247, 96, 21, 0.45)',
+      backgroundColor: 'var(--f-surface-sunken)',
     },
     '.cm-selectionMatch': {
-      backgroundColor: 'rgba(242, 242, 242, 0.08)',
+      backgroundColor: 'var(--f-surface-raised)',
     },
     '.cm-panels': {
-      backgroundColor: 'var(--color-surface)',
-      color: 'var(--color-text-main)',
+      backgroundColor: 'var(--f-surface)',
+      color: 'var(--f-ink)',
       fontFamily: 'var(--font-mono)',
     },
     '.cm-panels.cm-panels-top': {
-      borderBottom: '1px solid var(--color-borders)',
+      borderBottom: '1px solid var(--f-rule)',
     },
     '.cm-panels.cm-panels-bottom': {
-      borderTop: '1px solid var(--color-borders)',
+      borderTop: '1px solid var(--f-rule)',
     },
     '.cm-panel button, .cm-panel input': {
-      borderRadius: '0',
+      borderRadius: '8px',
     },
     '.cm-tooltip': {
-      backgroundColor: 'var(--color-surface-high)',
-      border: '1px solid var(--color-borders)',
-      borderRadius: '0',
+      backgroundColor: 'var(--f-surface-raised)',
+      border: '1px solid var(--f-rule)',
+      borderRadius: '8px',
     },
     '.cm-foldPlaceholder': {
-      backgroundColor: 'var(--color-surface-bright)',
+      backgroundColor: 'var(--f-surface-sunken)',
       border: 'none',
-      color: 'var(--color-muted)',
+      color: 'var(--f-ink-3)',
     },
   },
-  { dark: true },
 )
+
+const highlight = HighlightStyle.define([
+  { tag: t.heading, color: 'var(--f-code-heading)', fontWeight: '500' },
+  {
+    tag: [t.keyword, t.propertyName, t.tagName, t.attributeName, t.definitionKeyword, t.link, t.url],
+    color: 'var(--f-code-key)',
+  },
+  { tag: [t.string, t.number, t.bool, t.atom, t.regexp], color: 'var(--f-code-string)' },
+  { tag: [t.comment, t.meta], color: 'var(--f-code-comment)' },
+  { tag: t.strong, fontWeight: '600' },
+  { tag: t.emphasis, fontStyle: 'italic' },
+])
 
 export const editorTheme: Extension = [
   chrome,
-  syntaxHighlighting(oneDarkHighlightStyle),
+  syntaxHighlighting(highlight),
 ]

@@ -1,4 +1,5 @@
 import { Component, type ReactNode } from 'react'
+import { primaryButton } from '../lib/ui'
 
 interface Props {
   children: ReactNode
@@ -28,19 +29,16 @@ export default class ErrorBoundary extends Component<Props, State> {
   render() {
     if (this.state.hasError) {
       return (
-        <div className="flex items-center justify-center min-h-screen bg-background">
-          <div className="font-mono text-center p-8 border border-borders bg-surface max-w-md">
-            <h1 className="text-xl font-bold text-text-main uppercase tracking-wider mb-4">
-              [ SYSTEM ERROR ]
+        <div className="flex items-center justify-center min-h-screen px-4">
+          <div role="alert" className="text-center max-w-md">
+            <h1 className="font-display font-semibold text-[30px] leading-tight text-ink mb-3">
+              Something went wrong
             </h1>
-            <p className="text-muted text-sm mb-6">
+            <p className="text-ink-2 text-[15px] mb-6">
               {this.state.error?.message || 'An unexpected error occurred'}
             </p>
-            <button
-              onClick={() => window.location.reload()}
-              className="px-4 py-2 border border-borders text-primary hover:bg-primary hover:text-background transition-colors font-mono text-sm uppercase tracking-wider"
-            >
-              [ RELOAD ]
+            <button onClick={() => window.location.reload()} className={primaryButton}>
+              Reload
             </button>
           </div>
         </div>

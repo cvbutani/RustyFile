@@ -1,6 +1,8 @@
 import { useMemo } from 'react'
 import type { DirListing, FileEntry } from '../lib/types'
 import FileRow from './FileRow'
+import Loading from './Loading'
+import { ledgerLabel } from '../lib/ui'
 
 interface FileListProps {
   listing: DirListing | null
@@ -33,74 +35,64 @@ export default function FileList({
     [items]
   )
 
-  if (loading) {
-    return (
-      <div className="flex-1 flex items-center justify-center">
-        <span className="font-mono text-[14px] text-muted uppercase tracking-widest">
-          [ LOADING... ]
-        </span>
-      </div>
-    )
-  }
+  if (loading) return <Loading />
 
   if (error) {
     return (
-      <div className="flex-1 flex items-center justify-center">
-        <span className="font-mono text-[14px] text-primary uppercase tracking-widest">
-          [ ERROR: {error} ]
-        </span>
+      <div role="alert" className="flex-1 flex flex-col items-center justify-center gap-2 px-6 text-center">
+        <p className="font-display font-semibold text-[30px] leading-tight">Couldn't load this folder</p>
+        <p className="text-[15px] text-danger">{error}</p>
       </div>
     )
   }
 
   if (!listing || listing.items.length === 0) {
     return (
-      <div className="flex-1 flex items-center justify-center">
-        <span className="font-mono text-[14px] text-muted uppercase tracking-widest">
-          [ EMPTY DIRECTORY ]
-        </span>
+      <div className="flex-1 flex flex-col items-center justify-center gap-2 px-6 text-center">
+        <p className="font-display font-semibold text-[30px] leading-tight">This folder is empty</p>
+        <p className="text-[15px] text-ink-2">Upload a file or create a folder.</p>
       </div>
     )
   }
 
   const selectMode = selected.size > 0
+  const groups = [
+    { label: 'Folders', count: listing.num_dirs, entries: sorted.filter((e) => e.is_dir) },
+    { label: 'Files', count: listing.num_files, entries: sorted.filter((e) => !e.is_dir) },
+  ]
 
   return (
-    <div className="flex-1 overflow-y-auto">
+    <div className="flex-1 overflow-y-auto pb-24 md:pb-0">
       {/* Desktop column headers */}
-      <div className="hidden md:grid grid-cols-[1fr_120px_150px_120px] items-center h-9 px-4 border-b border-borders">
-        <span className="font-mono text-[11px] text-muted uppercase tracking-widest">
-          NAME
-        </span>
-        <span className="font-mono text-[11px] text-muted uppercase tracking-widest">
-          SIZE
-        </span>
-        <span className="font-mono text-[11px] text-muted uppercase tracking-widest">
-          MODIFIED
-        </span>
+      <div className="sticky top-0 z-10 bg-ground hidden md:grid grid-cols-[1fr_110px_150px_168px] items-center h-9 px-6 border-b border-rule">
+        <span className={ledgerLabel}>Name</span>
+        <span className={ledgerLabel}>Size</span>
+        <span className={ledgerLabel}>Modified</span>
         <span />
       </div>
 
-      {/* File rows */}
-      {sorted.map((entry) => (
-        <FileRow
-          key={entry.path}
-          entry={entry}
-          onItemClick={onItemClick}
-          onDelete={onDelete}
-          isSelected={selected.has(entry.path)}
-          selectMode={selectMode}
-          onToggleSelect={onToggleSelect}
-          onExtract={onExtract}
-        />
-      ))}
-
-      {/* Footer stats (desktop) */}
-      <div className="hidden md:flex items-center h-9 px-4 border-t border-borders mt-auto">
-        <span className="font-mono text-[11px] text-muted uppercase tracking-widest">
-          {listing.num_dirs} DIR{listing.num_dirs !== 1 ? 'S' : ''} / {listing.num_files} FILE{listing.num_files !== 1 ? 'S' : ''}
-        </span>
-      </div>
+      {groups.map(
+        (group) =>
+          group.entries.length > 0 && (
+            <section key={group.label}>
+              <h2 className={`${ledgerLabel} px-4 md:px-6 pt-4 pb-2 border-b border-rule`}>
+                {group.label} · {group.count}
+              </h2>
+              {group.entries.map((entry) => (
+                <FileRow
+                  key={entry.path}
+                  entry={entry}
+                  onItemClick={onItemClick}
+                  onDelete={onDelete}
+                  isSelected={selected.has(entry.path)}
+                  selectMode={selectMode}
+                  onToggleSelect={onToggleSelect}
+                  onExtract={onExtract}
+                />
+              ))}
+            </section>
+          ),
+      )}
     </div>
   )
 }

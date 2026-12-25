@@ -4,6 +4,8 @@ import { useNavigate, Navigate } from 'react-router'
 import { LogIn } from 'iconoir-react'
 import { useAuth } from '../hooks/auth-context'
 import { ApiClientError } from '../api/client'
+import Brand from '../components/Brand'
+import { field, primaryButton } from '../lib/ui'
 
 export default function LoginPage() {
   const { user, setupRequired, login, setupAdmin } = useAuth()
@@ -37,7 +39,7 @@ export default function LoginPage() {
       if (err instanceof ApiClientError) {
         setError(err.message)
       } else {
-        setError('CONNECTION_FAILED')
+        setError("Couldn't reach that server.")
       }
     } finally {
       setSubmitting(false)
@@ -46,30 +48,23 @@ export default function LoginPage() {
 
   return (
     <div className="flex items-center justify-center min-h-screen px-4">
-      <form
-        onSubmit={handleSubmit}
-        className="w-full max-w-[400px] bg-surface border border-borders p-8"
-      >
-        <div className="text-center mb-8">
-          <h1 className="font-mono font-bold text-[32px] text-primary tracking-widest uppercase">
-            RUSTYFILE
-          </h1>
-          <p className="font-mono text-[13px] text-muted uppercase tracking-wider mt-1">
-            {isSetup ? 'CREATE ADMIN ACCOUNT' : 'SIGN IN'}
-          </p>
-        </div>
+      <form onSubmit={handleSubmit} className="w-full max-w-[400px]">
+        <Brand size={46} />
+        <h1 className="mt-10 mb-8 font-display font-semibold text-[52px] leading-[0.94] max-w-[14ch]">
+          {isSetup ? 'Create admin account' : 'Sign in to your files'}
+        </h1>
 
-        <div className="space-y-5">
+        <div className="space-y-4">
           <div>
-            <label htmlFor="username" className="block font-mono text-[13px] text-muted uppercase tracking-wider mb-2">
-              USERNAME
+            <label htmlFor="username" className="block text-[14px] font-semibold text-ink-2 mb-1.5">
+              Username
             </label>
             <input
               id="username"
               type="text"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              className="w-full h-12 bg-surface border border-borders text-text-main font-mono px-4 rounded-none focus:border-primary focus:outline-none transition-colors"
+              className={`${field} !h-[54px]`}
               autoComplete="username"
               autoFocus
               required
@@ -77,34 +72,30 @@ export default function LoginPage() {
           </div>
 
           <div>
-            <label htmlFor="password" className="block font-mono text-[13px] text-muted uppercase tracking-wider mb-2">
-              PASSWORD
+            <label htmlFor="password" className="block text-[14px] font-semibold text-ink-2 mb-1.5">
+              Password
             </label>
             <input
               id="password"
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className="w-full h-12 bg-surface border border-borders text-text-main font-mono px-4 rounded-none focus:border-primary focus:outline-none transition-colors"
+              className={`${field} !h-[54px]`}
               autoComplete={isSetup ? 'new-password' : 'current-password'}
               required
             />
           </div>
 
-          <button
-            type="submit"
-            disabled={submitting}
-            className="w-full h-12 bg-primary text-background font-mono font-bold text-[14px] uppercase tracking-widest flex items-center justify-center gap-2 transition-all hover:-translate-x-0.5 hover:-translate-y-0.5 hover:shadow-[4px_4px_0px_#F2F2F2] disabled:opacity-50 disabled:hover:translate-x-0 disabled:hover:translate-y-0 disabled:hover:shadow-none"
-          >
-            <LogIn width={18} height={18} strokeWidth={2} />
-            {isSetup ? 'CREATE ACCOUNT' : 'SIGN IN'}
-          </button>
-
           {error && (
-            <p className="font-mono text-[13px] text-primary uppercase text-center">
+            <p role="alert" className="text-[14px] text-danger">
               {error}
             </p>
           )}
+
+          <button type="submit" disabled={submitting} className={`${primaryButton} !h-[54px] w-full`}>
+            <LogIn width={18} height={18} strokeWidth={1.8} />
+            {isSetup ? 'Create account' : 'Sign in'}
+          </button>
         </div>
       </form>
     </div>

@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from 'react-router'
 import { NavArrowLeft, NavArrowRight } from 'iconoir-react'
 import { encodeFsPath, extractFsPath } from '../lib/paths'
 import Breadcrumbs from '../components/Breadcrumbs'
+import { iconButton, secondaryButton } from '../lib/ui'
 import VideoControls from '../components/VideoControls'
 
 export default function PlayerPage() {
@@ -83,23 +84,23 @@ export default function PlayerPage() {
   }, [togglePlay, handleToggleFullscreen])
 
   return (
-    <div className="flex-1 flex flex-col h-full overflow-hidden">
+    <div className="matte flex-1 flex flex-col h-full overflow-hidden">
       {/* Header with navigation */}
-      <header className="h-14 border-b border-borders flex items-center px-4 md:px-6 shrink-0 gap-4 z-50">
-        <div className="flex items-center gap-1 shrink-0">
+      <header className="h-16 border-b border-rule flex items-center px-3 md:px-6 shrink-0 gap-3 z-50">
+        <div className="hidden sm:flex items-center shrink-0">
           <button
             onClick={() => navigate(-1)}
-            className="p-1.5 text-muted hover:text-primary transition-colors"
+            className={iconButton}
             title="Back"
           >
-            <NavArrowLeft width={18} height={18} strokeWidth={1.8} />
+            <NavArrowLeft width={20} height={20} strokeWidth={1.8} />
           </button>
           <button
             onClick={() => navigate(1)}
-            className="p-1.5 text-muted hover:text-primary transition-colors"
+            className={iconButton}
             title="Forward"
           >
-            <NavArrowRight width={18} height={18} strokeWidth={1.8} />
+            <NavArrowRight width={20} height={20} strokeWidth={1.8} />
           </button>
         </div>
         <Breadcrumbs
@@ -108,18 +109,18 @@ export default function PlayerPage() {
         />
         <button
           onClick={() => navigate(`/browse/${encodeFsPath(parentPath)}`)}
-          className="ml-auto font-mono text-[13px] font-bold uppercase tracking-widest px-3 py-1.5 bg-transparent border border-borders text-text-main hover:border-text-main transition-colors shrink-0"
+          className={`${secondaryButton} ml-auto shrink-0`}
         >
-          CLOSE
+          Close
         </button>
       </header>
 
       {/* Video container */}
-      <div className="flex-1 flex items-center justify-center bg-black p-0 md:p-6 overflow-hidden">
+      <div className="flex-1 flex items-center justify-center p-0 md:p-6 overflow-hidden">
         <div
           ref={containerRef}
           tabIndex={0}
-          className="relative w-full md:w-[80vw] max-w-[1400px] aspect-video border-0 md:border md:border-borders outline-none"
+          className="relative w-full md:w-[80vw] max-w-[1400px] aspect-video border-0 md:border md:border-rule md:rounded-xl overflow-hidden"
           onMouseEnter={() => setControlsVisible(true)}
           onMouseLeave={() => { if (!isTouchDevice) setControlsVisible(false) }}
           onClick={() => { if (isTouchDevice) setControlsVisible((v) => !v) }}

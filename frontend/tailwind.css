@@ -1,55 +1,146 @@
+/* Foundry design system. Tokens mirror DESIGN.md in the RustyFiles mobile app. */
 @import "tailwindcss";
 
-@theme {
-  --color-background: #090909;
-  --color-surface: #141414;
-  --color-surface-high: #201F1F;
-  --color-surface-bright: #353534;
-  --color-surface-lowest: #0E0E0E;
-  --color-borders: #2C2C2C;
-  --color-primary: #E45301;
-  --color-primary-light: #FFB599;
-  --color-primary-container: #F76015;
-  --color-text-main: #F2F2F2;
-  --color-muted: #7A7A7A;
-  --color-outline: #A98A7E;
+@font-face { font-family: "Barlow"; font-weight: 400; font-display: swap; src: url("./src/assets/fonts/barlow-400.woff2") format("woff2"); }
+@font-face { font-family: "Barlow"; font-weight: 500; font-display: swap; src: url("./src/assets/fonts/barlow-500.woff2") format("woff2"); }
+@font-face { font-family: "Barlow"; font-weight: 600 700; font-display: swap; src: url("./src/assets/fonts/barlow-600.woff2") format("woff2"); }
+@font-face { font-family: "Barlow Condensed"; font-weight: 500; font-display: swap; src: url("./src/assets/fonts/barlow-condensed-500.woff2") format("woff2"); }
+@font-face { font-family: "Barlow Condensed"; font-weight: 600; font-display: swap; src: url("./src/assets/fonts/barlow-condensed-600.woff2") format("woff2"); }
+@font-face { font-family: "Barlow Condensed"; font-weight: 700; font-display: swap; src: url("./src/assets/fonts/barlow-condensed-700.woff2") format("woff2"); }
+@font-face { font-family: "DM Mono"; font-weight: 400; font-display: swap; src: url("./src/assets/fonts/dm-mono-400.woff2") format("woff2"); }
+@font-face { font-family: "DM Mono"; font-weight: 500 700; font-display: swap; src: url("./src/assets/fonts/dm-mono-500.woff2") format("woff2"); }
 
-  --font-display: "Space Grotesk", sans-serif;
-  --font-mono: "JetBrains Mono", monospace;
+/* Light: "Bone & graphite" */
+:root {
+  color-scheme: light;
+  --f-ground: #EFEAE1;
+  --f-surface: #F7F4EE;
+  --f-surface-raised: #E5DFD4;
+  --f-surface-sunken: #DAD3C6;
+  --f-ink: #1B1916;
+  --f-ink-2: #5A534A;
+  --f-ink-3: #6B6358;
+  --f-rule: #CFC7BA;
+  --f-rule-strong: #A79E90;
+  --f-accent: #B8431C;
+  --f-accent-pressed: #9E3715;
+  --f-on-accent: #F7F4EE;
+  --f-accent-tint: rgba(184, 67, 28, 0.10);
+  --f-ok: #356046;
+  --f-ok-tint: rgba(53, 96, 70, 0.12);
+  --f-warning: #7E5310;
+  --f-danger: #A12F25;
+  --f-scrim: rgba(27, 25, 22, 0.46);
+  --f-code-surface: #F7F4EE;
+  --f-code-heading: #1B1916;
+  --f-code-key: #993A18;
+  --f-code-string: #356046;
+  --f-code-comment: #6B6358;
+}
 
-  --radius: 0px;
-  --radius-sm: 0px;
-  --radius-md: 0px;
-  --radius-lg: 0px;
-  --radius-xl: 0px;
-  --radius-2xl: 0px;
-  --radius-3xl: 0px;
-  --radius-4xl: 0px;
+/* Dark: "Night shift". `.matte` forces it for the media and image viewers. */
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --f-ground: #141210;
+    --f-surface: #1B1916;
+    --f-surface-raised: #24211D;
+    --f-surface-sunken: #2F2B25;
+    --f-ink: #F1ECE2;
+    --f-ink-2: #B7AEA0;
+    --f-ink-3: #9C9385;
+    --f-rule: #342F29;
+    --f-rule-strong: #4A443B;
+    --f-accent: #F27545;
+    --f-accent-pressed: #FF8A5C;
+    --f-on-accent: #1B0E08;
+    --f-accent-tint: rgba(242, 117, 69, 0.14);
+    --f-ok: #86BD96;
+    --f-ok-tint: rgba(134, 189, 150, 0.14);
+    --f-warning: #E0AE55;
+    --f-danger: #FF8A75;
+    --f-scrim: rgba(0, 0, 0, 0.64);
+    --f-code-surface: #181614;
+    --f-code-heading: #F1ECE2;
+    --f-code-key: #F27545;
+    --f-code-string: #9BC8A9;
+    --f-code-comment: #9C9385;
+  }
+}
+
+.matte {
+  color-scheme: dark;
+  --f-ground: #0C0B0A;
+  --f-surface: #1B1916;
+  --f-surface-raised: #24211D;
+  --f-surface-sunken: #2F2B25;
+  --f-ink: #F1ECE2;
+  --f-ink-2: #B7AEA0;
+  --f-ink-3: #9C9385;
+  --f-rule: #342F29;
+  --f-rule-strong: #4A443B;
+  --f-accent: #F27545;
+  --f-accent-pressed: #FF8A5C;
+  --f-on-accent: #1B0E08;
+  --f-accent-tint: rgba(242, 117, 69, 0.14);
+  color: var(--f-ink);
+  background-color: var(--f-ground);
+}
+
+@theme inline {
+  --color-ground: var(--f-ground);
+  --color-surface: var(--f-surface);
+  --color-raised: var(--f-surface-raised);
+  --color-sunken: var(--f-surface-sunken);
+  --color-ink: var(--f-ink);
+  --color-ink-2: var(--f-ink-2);
+  --color-ink-3: var(--f-ink-3);
+  --color-rule: var(--f-rule);
+  --color-rule-strong: var(--f-rule-strong);
+  --color-accent: var(--f-accent);
+  --color-accent-pressed: var(--f-accent-pressed);
+  --color-on-accent: var(--f-on-accent);
+  --color-accent-tint: var(--f-accent-tint);
+  --color-ok: var(--f-ok);
+  --color-ok-tint: var(--f-ok-tint);
+  --color-warning: var(--f-warning);
+  --color-danger: var(--f-danger);
+  --color-scrim: var(--f-scrim);
+
+  --font-sans: "Barlow", system-ui, sans-serif;
+  --font-display: "Barlow Condensed", "Barlow", sans-serif;
+  --font-mono: "DM Mono", ui-monospace, monospace;
 }
 
 body {
-  background-color: var(--color-background);
-  color: var(--color-text-main);
-  font-family: var(--font-display);
+  background-color: var(--f-ground);
+  color: var(--f-ink);
+  font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
-.grain-overlay {
-  pointer-events: none;
-  position: fixed;
-  inset: 0;
-  background: url("/noise.svg");
-  opacity: 0.03;
-  z-index: 9999;
-}
+button, a, input, select { transition-timing-function: cubic-bezier(.2, .8, .2, 1); }
+button:not(:disabled), select { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--f-accent); outline-offset: 2px; }
 
 ::-webkit-scrollbar { width: 10px; height: 10px; }
-::-webkit-scrollbar-track { background: var(--color-surface); }
-::-webkit-scrollbar-thumb { background: var(--color-borders); }
-::-webkit-scrollbar-thumb:hover { background: var(--color-primary); }
+::-webkit-scrollbar-track { background: var(--f-ground); }
+::-webkit-scrollbar-thumb { background: var(--f-rule-strong); border: 3px solid var(--f-ground); border-radius: 8px; }
 
-::selection {
-  background-color: var(--color-primary-container);
-  color: var(--color-background);
+::selection { background-color: var(--f-accent); color: var(--f-on-accent); }
+
+/* Pour Line: the one authored motion. */
+@keyframes pour-heat {
+  from { background-position: 120% 0; }
+  to { background-position: -120% 0; }
+}
+.pour-heat {
+  background-image: linear-gradient(90deg, var(--f-accent) 35%, #FFD9C6 50%, var(--f-accent) 65%);
+  background-size: 240% 100%;
+  animation: pour-heat 2.4s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
 }

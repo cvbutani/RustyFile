@@ -5,16 +5,15 @@ interface BreadcrumbsProps {
 
 export default function Breadcrumbs({ path, onNavigate }: BreadcrumbsProps) {
   const segments = path ? path.split('/').filter(Boolean) : []
+  const crumb = (current: boolean) =>
+    `h-11 px-1 transition hover:text-accent ${current ? 'text-accent font-medium' : 'text-ink-2'}`
 
   return (
-    <div className="flex items-center gap-0 font-mono text-[14px] min-w-0">
+    <div className="flex items-center font-mono text-[13px] min-w-0">
       <button
         onClick={() => onNavigate('')}
-        className={`shrink-0 transition-colors hover:text-primary ${
-          segments.length === 0
-            ? 'text-primary font-bold'
-            : 'text-muted'
-        }`}
+        aria-label="Root folder"
+        className={`shrink-0 min-w-6 ${crumb(segments.length === 0)}`}
       >
         ~
       </button>
@@ -25,14 +24,11 @@ export default function Breadcrumbs({ path, onNavigate }: BreadcrumbsProps) {
 
         return (
           <span key={segmentPath} className="flex items-center min-w-0">
-            <span className="text-muted mx-1 shrink-0">/</span>
+            <span className="text-ink-3 mx-0.5 shrink-0">/</span>
             <button
               onClick={() => onNavigate(segmentPath)}
-              className={`truncate transition-colors hover:text-primary ${
-                isLast
-                  ? 'text-primary font-bold'
-                  : 'text-muted'
-              }`}
+              aria-current={isLast ? 'page' : undefined}
+              className={`truncate ${crumb(isLast)}`}
             >
               {segment}
             </button>

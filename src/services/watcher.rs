@@ -1,15 +1,17 @@
 //! Filesystem watcher: invalidates the directory cache, keeps the search
 //! index fresh, and publishes typed change events for SSE subscribers.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
 
-use notify::RecursiveMode;
-use notify_debouncer_full::new_debouncer;
+use notify::event::{EventKind, ModifyKind};
+use notify::{RecommendedWatcher, RecursiveMode};
+use notify_debouncer_full::{new_debouncer_opt, DebouncedEvent, RecommendedCache};
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
 use crate::services::change_log::{self, ChangeKind};
-use crate::services::search_index::SearchIndex;
+use crate::services::search_index::{is_reserved, SearchIndex, SearchIndexer};
 use crate::state::AppState;
 
 /// Capacity of the broadcast channel feeding SSE subscribers. Slow or
@@ -27,6 +29,31 @@ fn event_path(rel: &std::path::Path) -> String {
         s.replace('\\', "/")
     } else {
         s.into_owned()
+    }
+}
+
+/// Index the paths touched by a batch. The value says whether the path may have
+/// arrived as a whole tree. A moved, renamed or deleted directory is reported
+/// only as itself, never its children, so those are handled here.
+async fn update_index(
+    indexer: &SearchIndexer,
+    root: &std::path::Path,
+    paths: BTreeMap<PathBuf, bool>,
+) {
+    // Paths sort component-wise, so descendants directly follow their ancestor.
+    let mut covered: Option<PathBuf> = None;
+    for (path, recurse) in paths {
+        if covered.as_ref().is_some_and(|tree| path.starts_with(tree)) {
+            continue;
+        }
+        let Ok(rel) = path.strip_prefix(root) else {
+            continue;
+        };
+        match indexer.sync_path(&event_path(rel), recurse).await {
+            Ok(true) => covered = Some(path),
+            Ok(false) => {}
+            Err(e) => tracing::warn!("Search index update failed for {}: {e:#}", path.display()),
+        }
     }
 }
 
@@ -55,12 +82,15 @@ pub fn spawn(state: &AppState, shutdown: CancellationToken) {
 
     let (tx, mut rx) = tokio::sync::mpsc::channel(256);
 
-    let mut debouncer = new_debouncer(
+    // Following symlinks would watch directories outside the root.
+    let mut debouncer = new_debouncer_opt::<_, RecommendedWatcher, _>(
         std::time::Duration::from_millis(DEBOUNCE_MILLIS),
         None,
         move |result: notify_debouncer_full::DebounceEventResult| {
             let _ = tx.blocking_send(result);
         },
+        RecommendedCache::new(),
+        notify::Config::default().with_follow_symlinks(false),
     )
     .expect("Failed to create filesystem watcher");
 
@@ -73,14 +103,34 @@ pub fn spawn(state: &AppState, shutdown: CancellationToken) {
         loop {
             tokio::select! {
                 msg = rx.recv() => {
-                    let Some(Ok(events)) = msg else { break };
+                    let Some(result) = msg else { break };
+                    let events: Vec<DebouncedEvent> = match result {
+                        Ok(events) => events,
+                        // One failure (e.g. the inotify watch limit) must not
+                        // stop the watcher for good.
+                        Err(errors) => {
+                            tracing::warn!("Filesystem watcher error: {errors:?}");
+                            continue;
+                        }
+                    };
                     // Root-relative parent dirs changed in this batch,
                     // deduplicated so bursts produce one event per dir.
                     let mut changed_dirs: HashSet<String> = HashSet::new();
                     // Paths touched in this batch, for the change journal.
                     let mut changed_paths: HashSet<String> = HashSet::new();
+                    let mut index_paths: BTreeMap<PathBuf, bool> = BTreeMap::new();
+                    let mut rescan = false;
                     for event in events {
+                        // The backend dropped events; only a full walk helps.
+                        rescan |= event.need_rescan();
+                        let arrived = matches!(
+                            event.kind,
+                            EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(_))
+                        );
                         for path in &event.paths {
+                            // The path itself may be a cached directory that
+                            // has just gone away.
+                            dir_cache.invalidate(&path.to_string_lossy()).await;
                             if let Some(parent) = path.parent() {
                                 let key = parent.to_string_lossy().to_string();
                                 dir_cache.invalidate(&key).await;
@@ -89,20 +139,11 @@ pub fn spawn(state: &AppState, shutdown: CancellationToken) {
                                 }
                             }
                             if let Ok(rel) = path.strip_prefix(&*watch_root) {
-                                let rel_str = event_path(rel);
                                 // Atomic writes stage through temp files; they
                                 // must not leak into the sync journal.
-                                let is_temp = path
-                                    .file_name()
-                                    .map(|n| n.to_string_lossy().starts_with(".rustyfile_tmp_"))
-                                    .unwrap_or(false);
-                                if !is_temp {
-                                    changed_paths.insert(rel_str.clone());
-                                }
-                                if path.exists() {
-                                    let _ = search_indexer.upsert(&rel_str).await;
-                                } else {
-                                    let _ = search_indexer.remove(&rel_str).await;
+                                if !is_reserved(rel) {
+                                    changed_paths.insert(event_path(rel));
+                                    *index_paths.entry(path.clone()).or_default() |= arrived;
                                 }
                             }
                         }
@@ -118,6 +159,15 @@ pub fn spawn(state: &AppState, shutdown: CancellationToken) {
                             ChangeKind::Deleted
                         };
                         change_log::record_best_effort(&change_db, &rel, kind, None).await;
+                    }
+                    // Last, so that indexing a large tree delays neither the
+                    // live events nor the journal.
+                    if rescan {
+                        if let Err(e) = search_indexer.full_reindex().await {
+                            tracing::error!("Search index rescan failed: {e:#}");
+                        }
+                    } else {
+                        update_index(&search_indexer, &watch_root, index_paths).await;
                     }
                 }
                 _ = shutdown.cancelled() => {

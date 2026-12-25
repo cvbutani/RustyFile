@@ -1198,6 +1198,19 @@ async fn upgrading_keeps_the_existing_files_for_the_admin() {
     assert_eq!(&*name, "Shared (2)");
 }
 
+/// The shared folder is an item like any other: its own tags must be listed.
+#[tokio::test]
+async fn the_shared_folder_lists_its_own_tags() {
+    let drive = Drive::new().await;
+    let id = new_tag(&drive, &drive.admin, "team").await;
+    assert_eq!(
+        tag(&drive, &drive.admin, id, "Shared").await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(tagged(&drive, &drive.admin).await, ["Shared"]);
+    assert_eq!(tagged(&drive, &drive.bob).await, ["Shared"]);
+}
+
 /// The paths `user` sees as tagged.
 async fn tagged(drive: &Drive, user: &User) -> Vec<String> {
     let (status, body) = drive.get(user, "/api/tags/assignments").await;

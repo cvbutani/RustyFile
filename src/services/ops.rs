@@ -45,7 +45,6 @@ struct Source {
 /// parent of `destination` must exist (409). With `overwrite`, a file replaces
 /// a file, which is kept as a version; any other collision is 409, as is every
 /// collision without it.
-#[allow(dead_code)] // Used by the WebDAV handlers, which are not written yet.
 pub(crate) async fn copy_path(
     state: &AppState,
     source: &str,
@@ -121,9 +120,7 @@ pub(crate) async fn move_into(
     check_not_inside(&source, &to)?;
     file_ops::check_blocked_extension(name, &state.blocked_extensions)?;
     if source.is_dir {
-        let tree = source.path.clone();
-        let blocked = state.blocked_extensions.clone();
-        blocking(move || check_tree(&tree, &blocked, 0)).await?;
+        check_folder(state, &source.path).await?;
     }
 
     let rename = |to: PathBuf, overwrite: bool| {
@@ -138,33 +135,7 @@ pub(crate) async fn move_into(
     if let Some(found) = found {
         if conflict == Conflict::Replace {
             check_replaceable(&source, &found)?;
-            snapshot(state, &to).await?;
-            // `rename_path` numbers the source's history above that snapshot,
-            // where pruning would drop it first. Hold on to the content and
-            // record it again on top.
-            let held = temp_sibling(&to);
-            if tokio::fs::hard_link(&to, &held).await.is_err() {
-                if let Err(e) = tokio::fs::copy(&to, &held).await {
-                    discard(&held).await;
-                    return Err(AppError::Io(e));
-                }
-            }
-            let renamed = rename(to, true).await;
-            if let Ok(target) = &renamed {
-                if let Err(e) = crate::services::versions::snapshot(
-                    &state.db,
-                    &state.config.data_dir,
-                    &held,
-                    target,
-                    None,
-                )
-                .await
-                {
-                    tracing::warn!(path = %target, "Failed to keep the replaced file on top: {e}");
-                }
-            }
-            discard(&held).await;
-            let target = renamed?;
+            let target = replace_file(state, &source.rel, to).await?;
             return Ok(Transferred {
                 target,
                 created: false,
@@ -189,6 +160,72 @@ pub(crate) async fn move_into(
         target,
         created: true,
     })
+}
+
+/// Moves the file at the root-relative `from` over the file at `to`, whose
+/// content becomes the newest version there. Returns the new path.
+pub(crate) async fn replace_file(
+    state: &AppState,
+    from: &str,
+    to: PathBuf,
+) -> Result<String, AppError> {
+    snapshot(state, &to).await?;
+    // `rename_path` numbers the source's history above that snapshot, where
+    // pruning would drop it first. Hold on to the content and record it again
+    // on top.
+    let held = temp_sibling(&to);
+    if tokio::fs::hard_link(&to, &held).await.is_err() {
+        if let Err(e) = tokio::fs::copy(&to, &held).await {
+            discard(&held).await;
+            return Err(AppError::Io(e));
+        }
+    }
+    let target = rel_of(state, &to);
+    let renamed = files::rename_path(state, from, &target, true, &HeaderMap::new()).await;
+    if renamed.is_ok() {
+        if let Err(e) = crate::services::versions::snapshot(
+            &state.db,
+            &state.config.data_dir,
+            &held,
+            &target,
+            None,
+        )
+        .await
+        {
+            tracing::warn!(path = %target, "Failed to keep the replaced file on top: {e}");
+        }
+    }
+    discard(&held).await;
+    renamed?;
+    Ok(target)
+}
+
+/// Moves the staged file `tmp`, a sibling of `target`, into place, with the
+/// bookkeeping. With `keep_history`, content being replaced becomes a version;
+/// if that fails, so does the write. Returns whether the file is new.
+pub(crate) async fn publish_file(
+    state: &AppState,
+    tmp: &Path,
+    target: &Path,
+    keep_history: bool,
+) -> Result<bool, AppError> {
+    let found = tokio::fs::symlink_metadata(target).await.ok();
+    let created = found.is_none();
+    // Windows and macOS create a file empty before writing it.
+    if keep_history && found.is_some_and(|m| m.is_file() && m.len() > 0) {
+        snapshot(state, target).await?;
+    }
+    tokio::fs::rename(tmp, target).await?;
+    record_write(state, target, &rel_of(state, target), created).await;
+    Ok(created)
+}
+
+/// Fails if the folder at `dir` holds a blocked name or is nested too deeply
+/// to copy or move.
+pub(crate) async fn check_folder(state: &AppState, dir: &Path) -> Result<(), AppError> {
+    let tree = dir.to_path_buf();
+    let blocked = state.blocked_extensions.clone();
+    blocking(move || check_tree(&tree, &blocked, 0)).await
 }
 
 /// Trashes, or permanently deletes, one item.
@@ -260,14 +297,15 @@ async fn copy_to(
         }
     };
     let rel = rel_of(state, &target);
-    record_copy(state, &target, &rel, created).await;
+    record_write(state, &target, &rel, created).await;
     Ok(Transferred {
         target: rel,
         created,
     })
 }
 
-async fn record_copy(state: &AppState, target: &Path, rel: &str, created: bool) {
+/// Bookkeeping after something was written at `target`.
+pub(crate) async fn record_write(state: &AppState, target: &Path, rel: &str, created: bool) {
     for changed in [target.parent(), Some(target)].into_iter().flatten() {
         state.dir_cache.invalidate(&changed.to_string_lossy()).await;
     }
@@ -284,7 +322,7 @@ async fn record_copy(state: &AppState, target: &Path, rel: &str, created: bool) 
     let rel = rel.to_string();
     tokio::spawn(async move {
         if let Err(e) = indexer.sync_path(&rel, true).await {
-            tracing::warn!(path = %rel, "Failed to index copy: {e}");
+            tracing::warn!(path = %rel, "Failed to index a written item: {e}");
         }
     });
 }

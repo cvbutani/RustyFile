@@ -1,6 +1,7 @@
 pub mod archive;
 pub mod auth;
 pub mod changes;
+mod dav;
 pub mod download;
 pub mod events;
 pub mod favorites;
@@ -249,6 +250,9 @@ pub fn build_router(state: AppState) -> Router {
         .fallback(crate::frontend::static_handler)
         .layer(default_timeout);
 
+    // Built here to reuse the state; merged outside the layers below.
+    let dav_routes = state.config.dav_enabled.then(|| dav::routes(state.clone()));
+
     let app = standard_routes
         .merge(slow_routes)
         .merge(event_routes)
@@ -256,11 +260,18 @@ pub fn build_router(state: AppState) -> Router {
             state.clone(),
             middleware::csrf::verify_origin,
         ))
-        .layer(trace_layer)
+        .layer(trace_layer.clone())
         .layer(CompressionLayer::new())
         .layer(cors)
         .layer(DefaultBodyLimit::max(max_upload))
         .with_state(state);
+
+    // WebDAV stays outside CORS (it would answer every OPTIONS itself),
+    // compression, the timeouts and the origin check; `dav` does its own.
+    let app = match dav_routes {
+        Some(dav_routes) => app.merge(dav_routes.layer(trace_layer)),
+        None => app,
+    };
 
     security_headers(app)
 }

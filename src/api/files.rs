@@ -484,7 +484,7 @@ pub(crate) struct DeleteQuery {
 
 /// Enforces `If-Match` / `If-None-Match` against the current file entity.
 /// `metadata` is `None` when the path does not exist.
-fn check_preconditions(
+pub(crate) fn check_preconditions(
     headers: &HeaderMap,
     metadata: Option<&std::fs::Metadata>,
 ) -> Result<(), AppError> {

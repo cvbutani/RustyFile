@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react'
 import { useNavigate } from 'react-router'
-import { Upload, FolderPlus, Refresh, Xmark, Check, NavArrowLeft, NavArrowRight, Search as SearchIcon } from 'iconoir-react'
+import { Upload, Folder, FolderPlus, Refresh, Xmark, Check, NavArrowLeft, NavArrowRight, Search as SearchIcon } from 'iconoir-react'
 import { encodeFsPath } from '../../lib/paths'
 import type { SearchParams, SearchScope } from '../../lib/types'
 import Breadcrumbs from '../Breadcrumbs'
@@ -18,12 +18,13 @@ interface ToolbarProps {
   search: BrowserSearch
   onRefresh: () => void
   onUpload: () => void
+  onUploadFolder: () => void
   /** Resolves true when the folder was created. */
   onCreateDir: (name: string) => Promise<boolean>
 }
 
 /** Header (navigation or search) and the inline new-folder row under it. */
-export default function Toolbar({ currentPath, search, onRefresh, onUpload, onCreateDir }: ToolbarProps) {
+export default function Toolbar({ currentPath, search, onRefresh, onUpload, onUploadFolder, onCreateDir }: ToolbarProps) {
   const navigate = useNavigate()
 
   // Inline new folder state
@@ -117,6 +118,9 @@ export default function Toolbar({ currentPath, search, onRefresh, onUpload, onCr
               </button>
               <button onClick={() => setShowNewFolder(true)} className={iconButton} title="New folder" aria-label="New folder">
                 <FolderPlus width={20} height={20} strokeWidth={1.8} />
+              </button>
+              <button onClick={onUploadFolder} className={`${iconButton} !hidden md:!inline-flex`} title="Upload folder" aria-label="Upload folder">
+                <Folder width={20} height={20} strokeWidth={1.8} />
               </button>
               <button onClick={onUpload} className={`${primaryButton} !hidden md:!inline-flex ml-2`}>
                 <Upload width={18} height={18} strokeWidth={1.8} />

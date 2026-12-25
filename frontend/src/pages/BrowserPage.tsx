@@ -27,9 +27,9 @@ export default function BrowserPage() {
 
   const files = useFiles(currentPath)
   const { listing, refresh, loadAll, deleteItem, createDir } = files
-  const { items: uploadItems, addFiles, pauseUpload, resumeUpload, clearCompleted } =
-    useTusUpload({ currentPath, onAllComplete: refresh })
-  const { isDragging, dragHandlers, uploadFromPicker } = useDragDrop(addFiles)
+  const uploads = useTusUpload({ currentPath, onAllComplete: refresh })
+  const { isDragging, dragHandlers, uploadFromPicker, uploadFolderFromPicker } =
+    useDragDrop(uploads.addTree)
 
   // Action error state (surfaced in UI instead of console.error)
   const [actionError, setActionError] = useState<string | null>(null)
@@ -175,7 +175,15 @@ export default function BrowserPage() {
         <DropZone visible={isDragging} targetPath={currentPath} />
 
         {/* Upload manager */}
-        <UploadManager items={uploadItems} onPause={pauseUpload} onResume={resumeUpload} onClear={clearCompleted} />
+        <UploadManager
+          items={uploads.items}
+          preparing={uploads.preparing}
+          problem={uploads.problem}
+          onPause={uploads.pauseUpload}
+          onResume={uploads.resumeUpload}
+          onResolve={uploads.resolveConflict}
+          onClear={uploads.clearCompleted}
+        />
 
         {/* Action error banner */}
         {actionError && (
@@ -234,6 +242,7 @@ export default function BrowserPage() {
           search={search}
           onRefresh={() => refresh()}
           onUpload={uploadFromPicker}
+          onUploadFolder={uploadFolderFromPicker}
           onCreateDir={handleCreateDir}
         />
 
@@ -248,7 +257,7 @@ export default function BrowserPage() {
         />
 
         {/* Mobile upload FAB */}
-        <UploadFAB onClick={uploadFromPicker} />
+        <UploadFAB onClick={uploadFromPicker} onFolderClick={uploadFolderFromPicker} />
       </div>
     </FileActionsProvider>
   )

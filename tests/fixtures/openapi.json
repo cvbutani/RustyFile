@@ -1944,6 +1944,17 @@
           "system"
         ],
         "operationId": "system_stats",
+        "parameters": [
+          {
+            "name": "disk_only",
+            "in": "query",
+            "description": "Report only disk space, without walking the files. Cheap enough to call on every page load.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "",
@@ -3448,61 +3459,96 @@
       },
       "SystemStats": {
         "type": "object",
-        "required": [
-          "files",
-          "directories",
-          "total_bytes",
-          "trash_entries",
-          "trash_bytes",
-          "version_entries",
-          "versions_bytes",
-          "thumbnails_bytes",
-          "db_bytes"
-        ],
+        "description": "The usage figures (everything but the disk fields) are omitted when\n`disk_only` is set.",
         "properties": {
           "db_bytes": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64",
             "minimum": 0
           },
           "directories": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64",
             "minimum": 0
           },
+          "disk_free_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Space on that filesystem still available to the server.",
+            "minimum": 0
+          },
+          "disk_total_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Capacity of the filesystem holding the served root. Omitted, like\n`disk_free_bytes`, when the filesystem cannot report it.",
+            "minimum": 0
+          },
           "files": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64",
             "description": "Files under the served root.",
             "minimum": 0
           },
           "thumbnails_bytes": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64",
             "minimum": 0
           },
           "total_bytes": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64",
             "minimum": 0
           },
           "trash_bytes": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64",
             "minimum": 0
           },
           "trash_entries": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64",
             "minimum": 0
           },
           "version_entries": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64",
             "minimum": 0
           },
           "versions_bytes": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64",
             "minimum": 0
           }

@@ -104,13 +104,16 @@ pub fn spawn(state: &AppState, shutdown: CancellationToken) {
             tokio::select! {
                 msg = rx.recv() => {
                     let Some(result) = msg else { break };
+                    let mut rescan = false;
                     let events: Vec<DebouncedEvent> = match result {
                         Ok(events) => events,
                         // One failure (e.g. the inotify watch limit) must not
-                        // stop the watcher for good.
+                        // stop the watcher for good. Events may have been
+                        // lost with it, so walk the tree again.
                         Err(errors) => {
                             tracing::warn!("Filesystem watcher error: {errors:?}");
-                            continue;
+                            rescan = true;
+                            Vec::new()
                         }
                     };
                     // Root-relative parent dirs changed in this batch,
@@ -119,7 +122,6 @@ pub fn spawn(state: &AppState, shutdown: CancellationToken) {
                     // Paths touched in this batch, for the change journal.
                     let mut changed_paths: HashSet<String> = HashSet::new();
                     let mut index_paths: BTreeMap<PathBuf, bool> = BTreeMap::new();
-                    let mut rescan = false;
                     for event in events {
                         // The backend dropped events; only a full walk helps.
                         rescan |= event.need_rescan();

@@ -145,6 +145,62 @@ fn insert_rows(conn: &rusqlite::Connection, entries: &[IndexEntry]) -> rusqlite:
     Ok(())
 }
 
+/// Whether `path` is `prefix` or lies below it. An empty prefix is the root.
+fn is_under(path: &str, prefix: &str) -> bool {
+    prefix.is_empty()
+        || path
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// Delete the rows of `table` that `doomed` selects, looking only at `scope`
+/// and below when one is given. Deletes by rowid: `files_fts.path` is not
+/// indexed, so matching on it would rescan the table for every statement.
+fn delete_where(
+    conn: &rusqlite::Connection,
+    table: &str,
+    scope: Option<&str>,
+    doomed: impl Fn(&str) -> bool,
+) -> rusqlite::Result<()> {
+    let mut sql = format!("SELECT rowid, path FROM {table}");
+    let mut bounds = Vec::new();
+    if let Some(prefix) = scope {
+        sql.push_str(" WHERE path = ?1 OR (path >= ?2 AND path < ?3)");
+        let (low, high) = child_range(prefix);
+        bounds = vec![prefix.to_string(), low, high];
+    }
+    let rows = conn
+        .prepare(&sql)?
+        .query_map(rusqlite::params_from_iter(bounds), |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+
+    let mut delete = conn.prepare(&format!("DELETE FROM {table} WHERE rowid = ?1"))?;
+    for (rowid, path) in rows {
+        if doomed(&path) {
+            delete.execute([rowid])?;
+        }
+    }
+    Ok(())
+}
+
+/// Delete the rows a fresh walk of `scope` supersedes: those it saw again, and
+/// those that are gone. Rows under a path it could not read are kept.
+fn delete_stale(
+    conn: &rusqlite::Connection,
+    scope: Option<&str>,
+    walk: &Walk,
+) -> rusqlite::Result<()> {
+    let seen: HashSet<&str> = walk.entries.iter().map(|e| e.rel_path.as_str()).collect();
+    for table in ["file_index", "files_fts"] {
+        delete_where(conn, table, scope, |path| {
+            seen.contains(path) || !walk.unread.iter().any(|u| is_under(path, u))
+        })?;
+    }
+    Ok(())
+}
+
 /// Delete `prefix` and everything below it from both indexes.
 fn delete_tree(conn: &rusqlite::Connection, prefix: &str) -> rusqlite::Result<()> {
     let (low, high) = child_range(prefix);
@@ -166,29 +222,41 @@ enum Located {
     Present { rel_path: String, is_dir: bool },
 }
 
-fn locate(root: &Path, rel_path: &str) -> Located {
+/// Errors other than `NotFound` (permissions, sharing violations, I/O) say
+/// nothing about whether the path still exists, so they are returned as such.
+fn locate(root: &Path, rel_path: &str) -> std::io::Result<Located> {
+    use std::io::ErrorKind::NotFound;
+
     let mut abs = root.to_path_buf();
-    let mut is_dir = false;
+    let mut is_dir = true;
     for component in Path::new(rel_path).components() {
         let std::path::Component::Normal(part) = component else {
-            return Located::Gone;
+            return Ok(Located::Gone);
         };
+        // A parent that became a file has no children.
+        if !is_dir {
+            return Ok(Located::Gone);
+        }
         abs.push(part);
         match std::fs::symlink_metadata(&abs) {
-            Ok(m) if !m.is_symlink() => is_dir = m.is_dir(),
-            _ => return Located::Gone,
+            Ok(m) if m.is_symlink() => return Ok(Located::Gone),
+            Ok(m) => is_dir = m.is_dir(),
+            Err(e) if e.kind() == NotFound => return Ok(Located::Gone),
+            Err(e) => return Err(e),
         }
     }
-    let Ok(canonical) = abs.canonicalize() else {
-        return Located::Gone;
+    let canonical = match abs.canonicalize() {
+        Ok(c) => c,
+        Err(e) if e.kind() == NotFound => return Ok(Located::Gone),
+        Err(e) => return Err(e),
     };
     let Ok(rel) = canonical.strip_prefix(root) else {
-        return Located::Gone;
+        return Ok(Located::Gone);
     };
-    Located::Present {
+    Ok(Located::Present {
         rel_path: crate::services::file_ops::relative_path_string(rel),
         is_dir,
-    }
+    })
 }
 
 /// Describe one filesystem entry, without its content.
@@ -404,7 +472,7 @@ impl SearchIndexer {
         }
         let root = self.canonical_root.clone();
         let requested = rel_path.to_string();
-        let located = tokio::task::spawn_blocking(move || locate(&root, &requested)).await?;
+        let located = tokio::task::spawn_blocking(move || locate(&root, &requested)).await??;
 
         let Located::Present {
             rel_path: actual,
@@ -455,22 +523,23 @@ impl SearchIndexer {
     async fn index_tree(&self, rel_path: String) -> anyhow::Result<()> {
         let root = self.canonical_root.clone();
         let prefix = rel_path.clone();
-        let entries = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<IndexEntry>> {
+        let walk = tokio::task::spawn_blocking(move || -> anyhow::Result<Walk> {
             let dir = root.join(&prefix);
             let metadata = std::fs::symlink_metadata(&dir)?;
             let depth = Path::new(&prefix).components().count();
-            let mut entries = vec![index_entry(prefix, &dir, &metadata)];
-            walk_dir_recursive(&root, &dir, &mut entries, depth)?;
-            Ok(entries)
+            let mut walk = Walk::default();
+            walk.entries.push(index_entry(prefix, &dir, &metadata));
+            walk_dir_recursive(&root, &dir, &mut walk, depth)?;
+            Ok(walk)
         })
         .await??;
 
         let mut files = crate::db::interact(&self.db, move |conn| {
             let tx = conn.transaction()?;
-            delete_tree(&tx, &rel_path)?;
-            insert_rows(&tx, &entries)?;
+            delete_stale(&tx, Some(&rel_path), &walk)?;
+            insert_rows(&tx, &walk.entries)?;
             tx.commit()?;
-            Ok(entries)
+            Ok(walk.entries)
         })
         .await?
         .into_iter()
@@ -522,63 +591,30 @@ impl SearchIndex for SearchIndexer {
     async fn full_reindex(&self) -> anyhow::Result<()> {
         let root = self.canonical_root.clone();
 
-        let entries = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<IndexEntry>> {
-            let mut entries = walk_tree(&root)?;
-            for entry in &mut entries {
+        let walk = tokio::task::spawn_blocking(move || -> anyhow::Result<Walk> {
+            let mut walk = walk_tree(&root)?;
+            for entry in &mut walk.entries {
                 load_content(&root, entry);
             }
-            Ok(entries)
+            Ok(walk)
         })
         .await??;
 
-        let entry_count = entries.len();
+        let entry_count = walk.entries.len();
 
         crate::db::interact(&self.db, move |conn| {
             let tx = conn.transaction()?;
 
-            // Collect all live paths for the stale-entry cleanup pass.
-            let all_paths: HashSet<&str> = entries.iter().map(|e| e.rel_path.as_str()).collect();
+            delete_stale(&tx, None, &walk)?;
+            insert_rows(&tx, &walk.entries)?;
 
-            const BATCH_SIZE: usize = 500;
-
-            insert_rows(&tx, &entries)?;
-
-            // Batch-delete stale entries: SELECT all DB paths, collect stale
-            // ones, then delete in batched IN-clauses instead of N individual
-            // DELETE statements.
+            // Content is rebuilt from scratch within the same transaction so
+            // it can never drift from file_index (renames, stale rows, missed
+            // watcher events).
             {
-                let mut stmt = tx.prepare("SELECT path FROM file_index")?;
-                let stale_paths: Vec<String> = stmt
-                    .query_map([], |row| row.get::<_, String>(0))?
-                    .filter_map(|r| r.ok())
-                    .filter(|p| !all_paths.contains(p.as_str()))
-                    .collect();
-                drop(stmt);
-
-                for chunk in stale_paths.chunks(BATCH_SIZE) {
-                    let placeholders: String = chunk
-                        .iter()
-                        .enumerate()
-                        .map(|(i, _)| format!("?{}", i + 1))
-                        .collect::<Vec<_>>()
-                        .join(",");
-                    let sql = format!("DELETE FROM file_index WHERE path IN ({placeholders})");
-                    let params: Vec<&dyn rusqlite::types::ToSql> = chunk
-                        .iter()
-                        .map(|s| s as &dyn rusqlite::types::ToSql)
-                        .collect();
-                    tx.execute(&sql, params.as_slice())?;
-                }
-            }
-
-            // Rebuild the content index from scratch within the same
-            // transaction so it can never drift from file_index (renames,
-            // stale rows, missed watcher events).
-            {
-                tx.execute("DELETE FROM files_fts", [])?;
                 let mut stmt =
                     tx.prepare("INSERT INTO files_fts (path, content) VALUES (?1, ?2)")?;
-                for entry in &entries {
+                for entry in &walk.entries {
                     if let Some(ref content) = entry.content {
                         stmt.execute(params![entry.rel_path, content])?;
                     }
@@ -708,16 +744,33 @@ impl SearchIndex for SearchIndexer {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
 
-            conn.execute(
+            let (low, high) = child_range(&old);
+            let tx = conn.transaction()?;
+
+            // An overwriting rename replaces the destination. Only clear it
+            // while there is a source to move there: the watcher may already
+            // have indexed the result.
+            let has_source: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM file_index \
+                 WHERE path = ?1 OR (path >= ?2 AND path < ?3))",
+                params![old, low, high],
+                |row| row.get(0),
+            )?;
+            if has_source && old != new {
+                for table in ["file_index", "files_fts"] {
+                    delete_where(&tx, table, Some(&new), |p| !is_under(p, &old))?;
+                }
+            }
+
+            tx.execute(
                 "UPDATE file_index SET path = ?1, name = ?2 WHERE path = ?3",
                 params![new, new_name, old],
             )?;
 
-            let (low, high) = child_range(&old);
             // SQLite's substr counts characters, not bytes.
             let old_prefix_len = old.chars().count() as i64;
 
-            conn.execute(
+            tx.execute(
                 "UPDATE file_index \
                  SET path = ?1 || substr(path, ?2 + 1) \
                  WHERE path >= ?3 AND path < ?4",
@@ -726,17 +779,18 @@ impl SearchIndex for SearchIndexer {
 
             // Mirror the rename in the content index (path is UNINDEXED,
             // so these updates do not touch the FTS terms).
-            conn.execute(
+            tx.execute(
                 "UPDATE files_fts SET path = ?1 WHERE path = ?2",
                 params![new, old],
             )?;
-            conn.execute(
+            tx.execute(
                 "UPDATE files_fts \
                  SET path = ?1 || substr(path, ?2 + 1) \
                  WHERE path >= ?3 AND path < ?4",
                 params![&new, old_prefix_len, low, high],
             )?;
 
+            tx.commit()?;
             Ok(())
         })
         .await?;
@@ -976,16 +1030,33 @@ impl SearchIndex for SearchIndexer {
 /// guards against pathologically deep directory trees.
 const MAX_WALK_DEPTH: usize = 64;
 
-fn walk_tree(root: &Path) -> anyhow::Result<Vec<IndexEntry>> {
-    let mut entries = Vec::new();
-    walk_dir_recursive(root, root, &mut entries, 0)?;
-    Ok(entries)
+/// What a walk saw, and which paths it could not read.
+#[derive(Default)]
+struct Walk {
+    entries: Vec<IndexEntry>,
+    /// Root-relative paths whose contents are unknown; empty for the root.
+    unread: Vec<String>,
+}
+
+impl Walk {
+    fn mark_unread(&mut self, root: &Path, path: &Path) {
+        self.unread
+            .push(crate::services::file_ops::relative_path_string(
+                path.strip_prefix(root).unwrap_or(path),
+            ));
+    }
+}
+
+fn walk_tree(root: &Path) -> anyhow::Result<Walk> {
+    let mut walk = Walk::default();
+    walk_dir_recursive(root, root, &mut walk, 0)?;
+    Ok(walk)
 }
 
 fn walk_dir_recursive(
     root: &Path,
     dir: &Path,
-    entries: &mut Vec<IndexEntry>,
+    walk: &mut Walk,
     depth: usize,
 ) -> anyhow::Result<()> {
     if depth >= MAX_WALK_DEPTH {
@@ -993,6 +1064,7 @@ fn walk_dir_recursive(
             "Skipping {}: max walk depth ({MAX_WALK_DEPTH}) reached",
             dir.display()
         );
+        walk.mark_unread(root, dir);
         return Ok(());
     }
 
@@ -1000,6 +1072,7 @@ fn walk_dir_recursive(
         Ok(rd) => rd,
         Err(e) => {
             tracing::warn!("Skipping unreadable directory {}: {e}", dir.display());
+            walk.mark_unread(root, dir);
             return Ok(());
         }
     };
@@ -1009,6 +1082,7 @@ fn walk_dir_recursive(
             Ok(e) => e,
             Err(e) => {
                 tracing::warn!("Skipping directory entry: {e}");
+                walk.mark_unread(root, dir);
                 continue;
             }
         };
@@ -1027,6 +1101,7 @@ fn walk_dir_recursive(
             Ok(_) => {}
             Err(e) => {
                 tracing::warn!("Skipping {}: {e}", path.display());
+                walk.mark_unread(root, &path);
                 continue;
             }
         }
@@ -1035,6 +1110,7 @@ fn walk_dir_recursive(
             Ok(m) => m,
             Err(e) => {
                 tracing::warn!("Skipping {}: {e}", path.display());
+                walk.mark_unread(root, &path);
                 continue;
             }
         };
@@ -1044,10 +1120,10 @@ fn walk_dir_recursive(
             path.strip_prefix(root).unwrap_or(&path),
         );
 
-        entries.push(index_entry(rel_path, &path, &metadata));
+        walk.entries.push(index_entry(rel_path, &path, &metadata));
 
         if is_dir {
-            walk_dir_recursive(root, &path, entries, depth + 1)?;
+            walk_dir_recursive(root, &path, walk, depth + 1)?;
         }
     }
 
@@ -1083,6 +1159,20 @@ mod tests {
             )
             .unwrap();
         assert_eq!(n, 1);
+    }
+
+    /// A lookup that fails for a reason other than "not found" must not be
+    /// read as a deletion.
+    #[test]
+    fn locate_reports_only_missing_paths_as_gone() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("file"), b"x").unwrap();
+
+        assert!(matches!(locate(&root, "missing"), Ok(Located::Gone)));
+        assert!(matches!(locate(&root, "file/child"), Ok(Located::Gone)));
+        // Longer than any filesystem allows.
+        assert!(locate(&root, &"a".repeat(300)).is_err());
     }
 
     #[test]

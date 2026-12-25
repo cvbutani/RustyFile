@@ -308,6 +308,14 @@ async fn links_out_of_root_are_never_indexed() {
 
     wait_for_index(&app, &["in", "in/keep.txt"]).await;
 
+    // The walkers rely on a junction reporting itself as a symlink.
+    for link in ["direct", "in/escape"] {
+        let meta = std::fs::symlink_metadata(app.root_dir.path().join(link)).unwrap();
+        assert!(meta.file_type().is_symlink(), "{link} not seen as a link");
+    }
+    app.reindex().await;
+    assert_eq!(indexed(&app).await, ["in", "in/keep.txt"]);
+
     // A write through the link must not index anything outside the root.
     write(secret.path(), "later.txt", b"outsidecontent");
     tokio::time::sleep(SETTLE).await;
@@ -317,16 +325,109 @@ async fn links_out_of_root_are_never_indexed() {
         .is_empty());
 }
 
+/// Denies listing of a directory until dropped.
+struct Unlistable(std::path::PathBuf);
+
+impl Unlistable {
+    /// `None` when the restriction has no effect (running as root).
+    fn new(dir: std::path::PathBuf) -> Option<Self> {
+        set_listable(&dir, false);
+        let guard = Self(dir);
+        std::fs::read_dir(&guard.0).is_err().then_some(guard)
+    }
+}
+
+impl Drop for Unlistable {
+    fn drop(&mut self) {
+        set_listable(&self.0, true);
+    }
+}
+
+fn set_listable(dir: &Path, listable: bool) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if listable { 0o755 } else { 0o000 };
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        // S-1-1-0 is "Everyone"; RD is "list directory".
+        let args: &[&str] = if listable {
+            &["/remove:d", "*S-1-1-0"]
+        } else {
+            &["/deny", "*S-1-1-0:(RD)"]
+        };
+        let status = std::process::Command::new("icacls")
+            .arg(dir)
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "icacls failed");
+    }
+}
+
 #[tokio::test]
-async fn prefix_operations_are_case_sensitive() {
+async fn full_reindex_keeps_rows_it_cannot_read() {
     let app = TestApp::spawn().await;
-    // Rows are inserted directly: only Linux roots can hold both spellings.
+    move_in_tree(&app).await;
+    wait_for_content(&app, "quaggacontent", &["album/disc1/track.txt"]).await;
+
+    let Some(_locked) = Unlistable::new(app.root_dir.path().join("album").join("disc1")) else {
+        return;
+    };
+    app.reindex().await;
+
+    assert!(indexed(&app)
+        .await
+        .contains(&"album/disc1/track.txt".to_string()));
+    assert_eq!(
+        paths(&app, "quaggacontent", SearchScope::Content).await,
+        ["album/disc1/track.txt"]
+    );
+}
+
+#[tokio::test]
+async fn subtree_walk_keeps_rows_it_cannot_read() {
+    let app = TestApp::spawn().await;
+    move_in_tree(&app).await;
+    wait_for_content(&app, "quaggacontent", &["album/disc1/track.txt"]).await;
+
+    let album = app.root_dir.path().join("album");
+    let Some(mut locked) = Unlistable::new(album.join("disc1")) else {
+        return;
+    };
+    // Move out and straight back, so the watcher walks `album` again. The new
+    // file has no event of its own: seeing it proves the walk ran.
+    let elsewhere = outside();
+    let away = elsewhere.path().join("album");
+    std::fs::rename(&album, &away).unwrap();
+    write(&away, "new.txt", b"new");
+    std::fs::rename(&away, &album).unwrap();
+    locked.0 = album.join("disc1");
+
+    wait_for_index(
+        &app,
+        &[
+            "album",
+            "album/cover.txt",
+            "album/disc1",
+            "album/disc1/track.txt",
+            "album/new.txt",
+        ],
+    )
+    .await;
+    wait_for_content(&app, "quaggacontent", &["album/disc1/track.txt"]).await;
+}
+
+async fn insert_paths(app: &TestApp, paths: &'static [&'static str]) {
     app.db
         .get()
         .await
         .unwrap()
-        .interact(|conn| {
-            for path in ["docs", "docs/a", "Docs", "Docs/b"] {
+        .interact(move |conn| {
+            for path in paths {
                 conn.execute(
                     "INSERT INTO file_index (path, name, is_dir, size, modified, indexed_at) \
                      VALUES (?1, ?1, 0, 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
@@ -337,6 +438,32 @@ async fn prefix_operations_are_case_sensitive() {
         })
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn rename_prefix_replaces_the_destination() {
+    let app = TestApp::spawn().await;
+    insert_paths(&app, &["src", "src/a", "dst", "dst/a", "dst/b"]).await;
+
+    app.search_indexer
+        .rename_prefix("src", "dst")
+        .await
+        .unwrap();
+    assert_eq!(indexed(&app).await, ["dst", "dst/a"]);
+
+    // Nothing left to move (the watcher got there first): keep the result.
+    app.search_indexer
+        .rename_prefix("src", "dst")
+        .await
+        .unwrap();
+    assert_eq!(indexed(&app).await, ["dst", "dst/a"]);
+}
+
+#[tokio::test]
+async fn prefix_operations_are_case_sensitive() {
+    let app = TestApp::spawn().await;
+    // Rows are inserted directly: only Linux roots can hold both spellings.
+    insert_paths(&app, &["docs", "docs/a", "Docs", "Docs/b"]).await;
 
     app.search_indexer
         .rename_prefix("docs", "moved")

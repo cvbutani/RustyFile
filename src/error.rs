@@ -40,6 +40,9 @@ pub enum AppError {
     #[error("Too many requests: {0}")]
     TooManyRequests(String),
 
+    #[error("Not implemented")]
+    NotImplemented,
+
     #[error("Internal error: {0}")]
     Internal(String),
 
@@ -144,9 +147,12 @@ impl From<crate::services::thumbnail::ThumbnailError> for AppError {
     }
 }
 
-impl IntoResponse for AppError {
-    fn into_response(self) -> Response {
-        let (status, message) = match self {
+impl AppError {
+    /// The status and client-safe message this error is answered with. Logs
+    /// the detail of server errors. Bulk handlers use it for per-item results.
+    pub(crate) fn into_parts(self) -> (StatusCode, String) {
+        match self {
+            Self::NotImplemented => (StatusCode::NOT_IMPLEMENTED, "Not implemented".into()),
             Self::NotFound(msg) => (StatusCode::NOT_FOUND, msg),
             Self::Unauthorized(msg) => (StatusCode::UNAUTHORIZED, msg),
             Self::Forbidden(msg) => (StatusCode::FORBIDDEN, msg),
@@ -200,7 +206,13 @@ impl IntoResponse for AppError {
                     "Internal server error".into(),
                 )
             }
-        };
+        }
+    }
+}
+
+impl IntoResponse for AppError {
+    fn into_response(self) -> Response {
+        let (status, message) = self.into_parts();
 
         let body = json!({
             "error": message,

@@ -3,11 +3,12 @@ import { useLocation } from 'react-router'
 import { Xmark } from 'iconoir-react'
 import { api } from '../api/client'
 import { downloadSelectionAsZip } from '../lib/archive'
+import { bulkDeletePaths } from '../lib/bulkDelete'
 import { useFiles } from '../hooks/useFiles'
 import { useTusUpload } from '../hooks/useTusUpload'
 import { useDragDrop } from '../hooks/useDragDrop'
 import { useOpenEntry } from '../hooks/useOpenEntry'
-import { extractFsPath, encodeFsPath } from '../lib/paths'
+import { extractFsPath } from '../lib/paths'
 import { resolveSelection, type ActionContext } from '../lib/fileActions'
 import DropZone from '../components/DropZone'
 import UploadFAB from '../components/UploadFAB'
@@ -85,12 +86,7 @@ export default function BrowserPage() {
     setActionError(null)
     setBulkDeleting(true)
     try {
-      const results = await Promise.allSettled(
-        Array.from(selected).map((itemPath) =>
-          api.delete(`/api/fs/${encodeFsPath(itemPath)}`)
-        )
-      )
-      const failed = results.filter((r) => r.status === 'rejected').length
+      const failed = await bulkDeletePaths(Array.from(selected))
       await refresh()
       setSelected(new Set())
       if (failed > 0) {

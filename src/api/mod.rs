@@ -10,6 +10,7 @@ pub mod hls;
 pub mod media;
 pub mod middleware;
 pub mod openapi;
+pub mod ops;
 pub mod search;
 pub mod setup;
 pub mod system;
@@ -34,12 +35,27 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::trace::TraceLayer;
 
+use crate::error::AppError;
 use crate::state::AppState;
 
 const REQUEST_TIMEOUT_SECS: u64 = 30;
 /// HLS segments wait on full ffmpeg transcodes and TUS PATCH reads whole
 /// chunks from slow links, so those routes get a much longer timeout.
 const SLOW_REQUEST_TIMEOUT_SECS: u64 = 300;
+/// Most items one bulk request may name.
+pub(crate) const MAX_BULK_ITEMS: usize = 1000;
+/// Largest body of a bulk request.
+pub(crate) const BULK_BODY_LIMIT_BYTES: usize = 1024 * 1024;
+
+pub(crate) fn check_bulk_len(len: usize) -> Result<(), AppError> {
+    if (1..=MAX_BULK_ITEMS).contains(&len) {
+        Ok(())
+    } else {
+        Err(AppError::BadRequest(format!(
+            "A request takes 1 to {MAX_BULK_ITEMS} items"
+        )))
+    }
+}
 
 fn parse_trusted_proxies(config_value: &str) -> Vec<IpAddr> {
     config_value
@@ -88,6 +104,11 @@ pub(crate) fn extract_client_ip(
 pub fn build_router(state: AppState) -> Router {
     let max_upload = state.config.max_upload_bytes;
 
+    let no_cache = SetResponseHeaderLayer::overriding(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-cache, no-store, must-revalidate"),
+    );
+
     let cached_api_routes = Router::new()
         .nest("/health", health::routes())
         .nest("/setup", setup::routes(state.clone()))
@@ -102,7 +123,6 @@ pub fn build_router(state: AppState) -> Router {
         .nest("/fs", files::routes(state.clone()))
         .nest("/tokens", tokens::routes(state.clone()))
         .nest("/changes", changes::routes(state.clone()))
-        .nest("/trash", trash::routes(state.clone()))
         .nest("/versions", versions::routes(state.clone()))
         .nest("/media", media::routes(state.clone()))
         .nest("/favorites", favorites::favorite_routes(state.clone()))
@@ -111,10 +131,13 @@ pub fn build_router(state: AppState) -> Router {
         .nest("/openapi.json", openapi::routes(state.clone()))
         // Axum nest doesn't match trailing slash.
         .route("/fs/", get(|| async { Redirect::permanent("/api/fs") }))
-        .layer(SetResponseHeaderLayer::overriding(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static("no-cache, no-store, must-revalidate"),
-        ));
+        .layer(no_cache.clone());
+
+    // Bulk work can take far longer than the default timeout allows.
+    let bulk_routes = Router::new()
+        .nest("/ops", ops::routes(state.clone()))
+        .nest("/trash", trash::routes(state.clone()))
+        .layer(no_cache);
 
     // Download routes set their own Cache-Control, so they're layered separately.
     let download_routes = Router::new().nest("/fs/download", download::routes());
@@ -206,11 +229,12 @@ pub fn build_router(state: AppState) -> Router {
         )));
 
     // Long-running routes (ffmpeg transcodes, slow-link uploads, archive
-    // zip/extract) get their own timeout; everything else keeps the 30s
+    // zip/extract, bulk file and trash operations) get their own timeout; everything else keeps the 30s
     // default.
     let slow_routes = Router::new()
         .nest("/api", tus_routes)
         .nest("/api", hls_routes)
+        .nest("/api", bulk_routes)
         .nest("/api/archive", archive::routes(state.clone()))
         .layer(slow_timeout);
 

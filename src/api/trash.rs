@@ -1,13 +1,15 @@
 //! Trash management: list, restore and permanently delete soft-deleted items.
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Extension, Path, Query, State};
 use axum::http::StatusCode;
 use axum::middleware;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
-use crate::api::middleware::auth::require_auth;
+use crate::api::check_bulk_len;
+use crate::api::middleware::auth::{require_auth, require_fresh_principal, Principal};
+use crate::api::BULK_BODY_LIMIT_BYTES;
 use crate::db::trash_repo::{self, TrashEntry};
 use crate::error::AppError;
 use crate::services::change_log::{self, ChangeKind};
@@ -31,6 +33,36 @@ pub(crate) struct RestoreQuery {
 pub(crate) struct RestoreResponse {
     path: String,
     message: String,
+}
+
+/// Body of a bulk restore.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub struct BulkRestoreRequest {
+    /// Trash entry ids. 1 to 1000.
+    pub ids: Vec<i64>,
+    /// Restore under a suffixed name when the original path is occupied.
+    #[serde(default)]
+    pub rename: bool,
+}
+
+/// Outcome for one trash entry.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct TrashItemResult {
+    pub id: i64,
+    /// HTTP status of this entry alone: 200 done, else 400, 403, 404, 409 or 500.
+    pub status: u16,
+    /// Path the entry was restored to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Why the entry failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct TrashBulkResponse {
+    /// One per entry: in request order for restore.
+    pub results: Vec<TrashItemResult>,
 }
 
 #[utoipa::path(
@@ -127,10 +159,60 @@ pub(crate) async fn purge_entry(
     Ok(StatusCode::NO_CONTENT)
 }
 
+// Stub. One entry failing must not stop the rest; each needs the follow-up of
+// `restore_entry` (reindex, change log). Run the work in a spawned task so that
+// a timeout cannot stop it halfway.
+#[utoipa::path(
+    post,
+    path = "/api/trash/restore",
+    tag = "files",
+    security(("bearer_auth" = [])),
+    request_body = BulkRestoreRequest,
+    responses(
+        (status = 200, body = TrashBulkResponse, description = "Per-entry results; entries can fail individually"),
+        (status = 400, body = crate::api::openapi::ErrorBody),
+        (status = 401, body = crate::api::openapi::ErrorBody),
+        (status = 403, body = crate::api::openapi::ErrorBody),
+        (status = 413, description = "Body over 1 MiB"),
+    )
+)]
+pub(crate) async fn restore_entries(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    Json(body): Json<BulkRestoreRequest>,
+) -> Result<Json<TrashBulkResponse>, AppError> {
+    require_fresh_principal(&state, &principal).await?;
+    check_bulk_len(body.ids.len())?;
+    Err(AppError::NotImplemented)
+}
+
+// Stub. Purges every entry with `trash::purge` (no item limit), carrying on
+// past failures, in a spawned task.
+#[utoipa::path(
+    delete,
+    path = "/api/trash",
+    tag = "files",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 200, body = TrashBulkResponse, description = "Per-entry results; an empty trash gives none"),
+        (status = 401, body = crate::api::openapi::ErrorBody),
+        (status = 403, body = crate::api::openapi::ErrorBody),
+    )
+)]
+pub(crate) async fn empty_trash(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+) -> Result<Json<TrashBulkResponse>, AppError> {
+    require_fresh_principal(&state, &principal).await?;
+    Err(AppError::NotImplemented)
+}
+
 pub fn routes(state: AppState) -> Router<AppState> {
     Router::new()
-        .route("/", get(list_trash))
+        .route("/", get(list_trash).delete(empty_trash))
+        .route("/restore", post(restore_entries))
         .route("/{id}", delete(purge_entry))
         .route("/{id}/restore", post(restore_entry))
         .route_layer(middleware::from_fn_with_state(state, require_auth))
+        .layer(DefaultBodyLimit::max(BULK_BODY_LIMIT_BYTES))
 }

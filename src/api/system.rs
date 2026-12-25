@@ -124,13 +124,15 @@ pub(crate) async fn disk_space(
 async fn space_of(state: &AppState, caller: &Caller) -> Result<DiskSpace, AppError> {
     let disk = read_disk_space(state.canonical_root.clone()).await?;
     let home = caller.scope.home();
-    Ok(match caller.quota_left(&state.canonical_root, home).await? {
-        Some(left) => DiskSpace {
-            disk_total_bytes: caller.quota_bytes,
-            disk_free_bytes: Some(disk.disk_free_bytes.map_or(left, |free| free.min(left))),
+    Ok(
+        match caller.quota_left(&state.canonical_root, home).await? {
+            Some(left) => DiskSpace {
+                disk_total_bytes: caller.quota_bytes,
+                disk_free_bytes: Some(disk.disk_free_bytes.map_or(left, |free| free.min(left))),
+            },
+            None => disk,
         },
-        None => disk,
-    })
+    )
 }
 
 #[utoipa::path(

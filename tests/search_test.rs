@@ -369,18 +369,21 @@ async fn rename_prefix_moves_children_in_index() {
     indexer.rename_prefix("dir", "renamed").await.unwrap();
 
     let results = indexer
-        .search(SearchQuery {
-            q: "child".into(),
-            scope: SearchScope::Names,
-            file_type: None,
-            min_size: None,
-            max_size: None,
-            after: None,
-            before: None,
-            path: None,
-            limit: 50,
-            offset: 0,
-        }, &rustyfile::services::access::Scope::new("", "Shared".into()))
+        .search(
+            SearchQuery {
+                q: "child".into(),
+                scope: SearchScope::Names,
+                file_type: None,
+                min_size: None,
+                max_size: None,
+                after: None,
+                before: None,
+                path: None,
+                limit: 50,
+                offset: 0,
+            },
+            &rustyfile::services::access::Scope::new("", "Shared".into()),
+        )
         .await
         .unwrap();
 

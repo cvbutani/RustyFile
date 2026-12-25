@@ -194,15 +194,8 @@ pub(crate) async fn replace_file(
     }
     let target = rel_of(state, &to);
     let client_target = virtual_of(caller, &target)?;
-    let renamed = files::rename_path(
-        state,
-        caller,
-        from,
-        &client_target,
-        true,
-        &HeaderMap::new(),
-    )
-    .await;
+    let renamed =
+        files::rename_path(state, caller, from, &client_target, true, &HeaderMap::new()).await;
     if renamed.is_ok() {
         if let Err(e) = crate::services::versions::snapshot(
             &state.db,

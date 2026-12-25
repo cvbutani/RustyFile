@@ -59,9 +59,7 @@ pub(crate) async fn list_versions(
 ) -> Result<Json<VersionListResponse>, AppError> {
     // Checked even though the file may no longer exist: versions outlive
     // deletions.
-    caller
-        .scope
-        .resolve(&state.canonical_root, &query.path)?;
+    caller.scope.resolve(&state.canonical_root, &query.path)?;
 
     let stored = caller.scope.physical(&query.path)?;
     let mut versions = version_repo::list(&state.db, &stored).await?;

@@ -96,8 +96,8 @@ pub(crate) async fn list_favorites(
 ) -> Result<Json<FavoritesResponse>, AppError> {
     let user_id = caller.user_id;
     let paths = db::interact(&state.db, move |conn| {
-        let mut stmt = conn
-            .prepare("SELECT path FROM favorites WHERE user_id = ?1 ORDER BY created_at DESC")?;
+        let mut stmt =
+            conn.prepare("SELECT path FROM favorites WHERE user_id = ?1 ORDER BY created_at DESC")?;
         let paths = stmt
             .query_map(params![user_id], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;

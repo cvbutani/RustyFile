@@ -689,11 +689,7 @@ async fn reject_data_after_move(has_checksum: bool, body: Body) -> Result<(), Ap
 }
 
 /// An upload belongs to whoever created it; to others it does not exist.
-async fn require_owner(
-    state: &AppState,
-    upload_id: &str,
-    caller: &Caller,
-) -> Result<(), AppError> {
+async fn require_owner(state: &AppState, upload_id: &str, caller: &Caller) -> Result<(), AppError> {
     let uid = upload_id.to_string();
     let user_id = caller.user_id;
     let owned: bool = crate::db::interact(&state.db, move |conn| {
@@ -790,10 +786,7 @@ async fn complete_upload(
                     .strip_prefix(&*state.canonical_root)
                     .unwrap_or(&target),
             );
-            if let Err(err) = caller
-                .check_quota(&state.canonical_root, &rel, added)
-                .await
-            {
+            if let Err(err) = caller.check_quota(&state.canonical_root, &rel, added).await {
                 discard_failed_upload(state, upload_id, &tmp).await;
                 return Err(err);
             }

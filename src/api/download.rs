@@ -151,7 +151,7 @@ pub(crate) async fn download(
     let starts_here = headers
         .get(header::RANGE)
         .and_then(|v| v.to_str().ok())
-        .is_none_or(|range| range.starts_with("bytes=0-"));
+        .map_or(true, |range| range.starts_with("bytes=0-"));
     if !inline && starts_here && response.status().is_success() {
         activity::record(
             &state.db,

@@ -914,7 +914,8 @@ impl SearchIndex for SearchIndexer {
             let mut numbered = String::new();
             for (index, part) in condition.split('?').enumerate() {
                 if index > 0 {
-                    numbered.push_str(&format!("?{next_param}"));
+                    numbered.push('?');
+                    numbered.push_str(&next_param.to_string());
                     next_param += 1;
                 }
                 numbered.push_str(part);
@@ -1012,7 +1013,10 @@ impl SearchIndex for SearchIndexer {
                 },
             )?;
 
-            let results: Vec<SearchHit> = rows.collect::<Result<Vec<_>, _>>()?;
+            let mut results: Vec<SearchHit> = rows.collect::<Result<Vec<_>, _>>()?;
+            // Stored paths become the user's own spelling; the query above has
+            // already left out what they may not see.
+            results.retain_mut(|hit| access.present(&mut hit.entry));
 
             Ok(SearchResults {
                 results,

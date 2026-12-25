@@ -77,7 +77,10 @@ impl Names<'_> {
             }
             None => (String::new(), stored),
         };
-        let owner = self.homes.get(&home).map_or("(deleted user)", String::as_str);
+        let owner = self
+            .homes
+            .get(&home)
+            .map_or("(deleted user)", String::as_str);
         Some(if rest.is_empty() {
             owner.to_string()
         } else {

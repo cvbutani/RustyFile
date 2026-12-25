@@ -34,10 +34,7 @@ pub(crate) async fn search(
     if let Some(path) = &query.path {
         caller.scope.physical(path)?;
     }
-    let results = state
-        .search_indexer
-        .search(query, &caller.scope)
-        .await?;
+    let results = state.search_indexer.search(query, &caller.scope).await?;
     Ok(Json(results))
 }
 

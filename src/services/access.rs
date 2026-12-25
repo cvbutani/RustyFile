@@ -449,7 +449,10 @@ mod tests {
         }
         assert_eq!(user.virtual_path(".rustyfile_users/ab").unwrap(), "");
         assert_eq!(user.virtual_path(".rustyfile_users/ab/x").unwrap(), "x");
-        assert_eq!(user.virtual_path(".rustyfile_shared/x").unwrap(), "Shared/x");
+        assert_eq!(
+            user.virtual_path(".rustyfile_shared/x").unwrap(),
+            "Shared/x"
+        );
 
         let owner = scope("");
         assert_eq!(owner.virtual_path(".rustyfile_users/ab/x"), None);

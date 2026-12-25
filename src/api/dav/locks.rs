@@ -25,13 +25,7 @@ pub(super) struct Lock {
 }
 
 impl Lock {
-    pub fn new(
-        user_id: i64,
-        path: String,
-        deep: bool,
-        owner: String,
-        timeout: Duration,
-    ) -> Self {
+    pub fn new(user_id: i64, path: String, deep: bool, owner: String, timeout: Duration) -> Self {
         Self {
             token: format!("opaquelocktoken:{}", uuid::Uuid::new_v4()),
             user_id,
@@ -65,7 +59,9 @@ fn inherits(path: &str, folder: &str) -> bool {
         return false;
     }
     let rest = &path[folder.len()..];
-    !rest.split('/').any(crate::services::access::is_reserved_name)
+    !rest
+        .split('/')
+        .any(crate::services::access::is_reserved_name)
 }
 
 fn parent_of(path: &str) -> &str {

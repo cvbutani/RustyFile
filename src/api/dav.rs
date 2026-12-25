@@ -335,10 +335,7 @@ fn is_secure(parts: &Parts, peer: SocketAddr, trusted_proxies: &str) -> bool {
 
 /// The principal of a valid API token sent as the Basic password. Account
 /// passwords, session tokens and cookies are never accepted.
-async fn authenticate(
-    dav: &Dav,
-    headers: &HeaderMap,
-) -> Result<Option<(Principal, Caller)>, Fail> {
+async fn authenticate(dav: &Dav, headers: &HeaderMap) -> Result<Option<(Principal, Caller)>, Fail> {
     let Some(token) = basic_password(headers) else {
         return Ok(None);
     };
@@ -561,9 +558,7 @@ impl Ctx {
             let tagged = match &list.resource {
                 None => None,
                 Some(url) => match url_segments(&self.parts, url) {
-                    Ok(segments) => resolve(&self.dav.state, &self.caller, &segments)
-                        .await
-                        .ok(),
+                    Ok(segments) => resolve(&self.dav.state, &self.caller, &segments).await.ok(),
                     Err(_) => None,
                 },
             };
@@ -726,8 +721,8 @@ fn list(
 ) -> Result<Vec<(String, std::fs::Metadata)>, Fail> {
     let mut entries = Vec::new();
     // The shared folder appears at the top of the user's own folder.
-    let at_home = file_ops::relative_path_string(folder.strip_prefix(root).unwrap_or(folder))
-        == scope.home();
+    let at_home =
+        file_ops::relative_path_string(folder.strip_prefix(root).unwrap_or(folder)) == scope.home();
     if at_home {
         if let Ok(meta) = std::fs::metadata(root.join(access::SHARED_DIR)) {
             entries.push((scope.shared_name().to_string(), meta));
@@ -805,10 +800,7 @@ fn empty_element(ns: &str, name: &str) -> String {
 /// A lock as `viewer` may see it: only its holder is told the token.
 fn active_lock(lock: &Lock, viewer: &Caller) -> String {
     let token = if lock.user_id == viewer.user_id {
-        format!(
-            "<D:locktoken><D:href>{}</D:href></D:locktoken>",
-            lock.token
-        )
+        format!("<D:locktoken><D:href>{}</D:href></D:locktoken>", lock.token)
     } else {
         String::new()
     };
@@ -1196,10 +1188,7 @@ fn seen(caller: &Caller, rel: &str) -> Result<String, Fail> {
 
 /// An existing item that may be deleted or moved: not the user's root or the
 /// shared folder, and not a link.
-fn require_removable<'a>(
-    caller: &Caller,
-    item: &'a Item,
-) -> Result<&'a std::fs::Metadata, Fail> {
+fn require_removable<'a>(caller: &Caller, item: &'a Item) -> Result<&'a std::fs::Metadata, Fail> {
     if caller.scope.is_area_root(&item.rel) || item.link {
         return Err(StatusCode::FORBIDDEN.into());
     }
@@ -1457,11 +1446,7 @@ async fn unlock(ctx: &Ctx) -> Reply {
     let token = token.trim().trim_start_matches('<').trim_end_matches('>');
     ctx.still_authorized().await?;
     let item = ctx.item().await?;
-    if ctx
-        .dav
-        .locks
-        .release(&item.rel, token, ctx.caller.user_id)
-    {
+    if ctx.dav.locks.release(&item.rel, token, ctx.caller.user_id) {
         Ok(StatusCode::NO_CONTENT.into_response())
     } else {
         Err(StatusCode::CONFLICT.into())

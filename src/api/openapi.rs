@@ -16,9 +16,8 @@ use utoipa::{Modify, OpenApi};
 
 use crate::api::middleware::auth::require_auth;
 use crate::api::{
-    activity,
-    archive, auth, changes, download, events, favorites, files, health, hls, media, ops, search,
-    setup, system, thumbs, tokens, trash, tus, users, versions,
+    activity, archive, auth, changes, download, events, favorites, files, health, hls, media, ops,
+    search, setup, system, thumbs, tokens, trash, tus, users, versions,
 };
 use crate::services::file_ops;
 use crate::services::search_index::{FileType, SearchHit, SearchResults, SearchScope};

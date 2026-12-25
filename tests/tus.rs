@@ -464,6 +464,7 @@ async fn spawn_with_max_file_bytes(max_file_bytes: u64) -> TestApp {
         fs_events: tokio::sync::broadcast::channel(8).0,
     };
 
+    let state_for_test = state.clone();
     let router = rustyfile::api::build_router(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
@@ -483,6 +484,7 @@ async fn spawn_with_max_file_bytes(max_file_bytes: u64) -> TestApp {
         data_dir,
         search_indexer,
         db: pool,
+        state: state_for_test,
     }
 }
 

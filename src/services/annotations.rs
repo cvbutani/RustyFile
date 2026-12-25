@@ -1,7 +1,10 @@
 //! What users attach to a file or folder (tags and comments), and how it
-//! follows the item. Paths are stored paths; `trash_id` 0 means a live item.
+//! follows the item. Paths are stored paths; `trash_id` 0 means a live item,
+//! and a negative one an item on its way to the trash.
 //!
 //! These functions check no access: callers resolve the path first.
+
+use std::sync::atomic::{AtomicI64, Ordering};
 
 use deadpool_sqlite::Pool;
 use rusqlite::params;
@@ -67,6 +70,29 @@ pub(crate) async fn trash(pool: &Pool, path: &str, trash_id: i64) -> Result<(), 
                      WHERE trash_id = 0 AND {AT_OR_BELOW}"
                 ),
                 params![path, trash_id],
+            )?;
+        }
+        tx.commit()
+    })
+    .await
+}
+
+/// A temporary `trash_id` for an item about to move to the trash. What it
+/// carries is set aside under it first, so that the watcher, which sees the file
+/// disappear, does not take it for deleted.
+pub(crate) fn hold_id() -> i64 {
+    static NEXT: AtomicI64 = AtomicI64::new(-1);
+    NEXT.fetch_sub(1, Ordering::Relaxed)
+}
+
+/// Moves what is set aside under `held` to `trash_id` (0 makes it live again).
+pub(crate) async fn settle(pool: &Pool, held: i64, trash_id: i64) -> Result<(), AppError> {
+    db::interact(pool, move |conn| {
+        let tx = conn.transaction()?;
+        for table in TABLES {
+            tx.execute(
+                &format!("UPDATE OR REPLACE {table} SET trash_id = ?2 WHERE trash_id = ?1"),
+                params![held, trash_id],
             )?;
         }
         tx.commit()

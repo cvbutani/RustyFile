@@ -67,18 +67,31 @@ pub async fn move_to_trash(
     let trashed_name = format!("{}_{}", uuid::Uuid::new_v4(), basename);
     let destination = dir.join(&trashed_name);
 
-    move_path(resolved, &destination).await?;
+    // Set aside before the file moves: see `annotations::hold_id`.
+    let held = annotations::hold_id();
+    if let Err(e) = annotations::trash(pool, rel_path, held).await {
+        tracing::warn!(path = %rel_path, "Failed to set aside tags and comments: {e}");
+    }
+    let settle = |trash_id| async move {
+        if let Err(e) = annotations::settle(pool, held, trash_id).await {
+            tracing::warn!(path = %rel_path, "Failed to file tags and comments: {e}");
+        }
+    };
+
+    if let Err(e) = move_path(resolved, &destination).await {
+        settle(0).await;
+        return Err(e);
+    }
 
     match trash_repo::insert(pool, rel_path, &trashed_name, is_dir, size_bytes).await {
         Ok(entry) => {
-            if let Err(e) = annotations::trash(pool, rel_path, entry.id).await {
-                tracing::warn!(path = %rel_path, "Failed to set aside tags and comments: {e}");
-            }
+            settle(entry.id).await;
             Ok(entry)
         }
         Err(e) => {
             // Never lose the payload because the metadata write failed.
             let _ = move_path(&destination, resolved).await;
+            settle(0).await;
             Err(e)
         }
     }

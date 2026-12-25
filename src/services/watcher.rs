@@ -222,6 +222,16 @@ pub fn spawn(state: &AppState, shutdown: CancellationToken) {
                         } else {
                             // Whatever takes this name later is something else.
                             crate::services::shares::remove_under(&change_db, &rel).await;
+                            // Only when it is certainly gone: a comment cannot
+                            // be brought back.
+                            if matches!(
+                                std::fs::symlink_metadata(watch_root.join(&rel)),
+                                Err(e) if e.kind() == std::io::ErrorKind::NotFound
+                            ) {
+                                if let Err(e) = annotations::remove(&change_db, &rel).await {
+                                    tracing::warn!(path = %rel, "Failed to drop tags and comments: {e}");
+                                }
+                            }
                             ChangeKind::Deleted
                         };
                         change_log::record_best_effort(&change_db, &rel, kind, None).await;

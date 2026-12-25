@@ -522,3 +522,67 @@ async fn reading_a_file_is_not_a_change() {
     tokio::time::sleep(SETTLE).await;
     assert_eq!(latest_change(&app).await, before);
 }
+
+/// A file deleted on disk must not hand its tags and comments to the next file
+/// of the same name.
+#[tokio::test]
+async fn deleting_on_disk_drops_tags_and_comments() {
+    let app = TestApp::spawn().await;
+    let token = app.create_admin().await;
+    app.write_file("a.txt", b"one");
+    // A file created and deleted within one debounce window raises no event.
+    tokio::time::sleep(SETTLE).await;
+    let tag: serde_json::Value = app
+        .client
+        .post(app.url("/api/tags"))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "name": "keep", "color": "#112233" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let tagged = app
+        .client
+        .put(app.url(&format!("/api/tags/{}/files/a.txt", tag["id"])))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert!(tagged.status().is_success());
+    let commented = app
+        .client
+        .post(app.url("/api/comments/files/a.txt"))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "body": "old remark" }))
+        .send()
+        .await
+        .unwrap();
+    assert!(commented.status().is_success());
+
+    async fn rows(app: &TestApp) -> i64 {
+        app.db
+            .get()
+            .await
+            .unwrap()
+            .interact(|conn| {
+                conn.query_row(
+                    "SELECT (SELECT COUNT(*) FROM tagged) + (SELECT COUNT(*) FROM comments)",
+                    [],
+                    |row| row.get(0),
+                )
+            })
+            .await
+            .unwrap()
+            .unwrap()
+    }
+    assert_eq!(rows(&app).await, 2);
+
+    std::fs::remove_file(app.root_dir.path().join("a.txt")).unwrap();
+    let deadline = tokio::time::Instant::now() + INDEX_TIMEOUT;
+    while rows(&app).await != 0 {
+        assert!(tokio::time::Instant::now() < deadline, "still attached");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}

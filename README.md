@@ -241,7 +241,7 @@ See [`config.toml.example`](config.toml.example) for a full example.
 - The list of tags is shared: every user sees every tag name. Anyone may create a tag and put it on something they can access. Only its creator or an admin renames, recolors or deletes it.
 - Whoever can access a file or folder reads and adds its comments. The author edits and deletes their own; an admin can delete any they can see.
 - Both follow rename, move, trash and restore, including a move into `Shared`, where everyone can then read them. Copies start without them.
-- They are keyed by path. A change made directly on disk is followed only when the server sees it as a rename.
+- They are keyed by path. A rename made directly on disk is followed when the server sees it as one. A file deleted directly on disk loses its tags and comments, unless the server is stopped at the time.
 
 ### OCR
 

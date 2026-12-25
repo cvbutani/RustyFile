@@ -53,6 +53,10 @@ const UPLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_CHILDREN: usize = 100_000;
 /// Properties one PROPFIND may name. Each is repeated for every entry.
 const MAX_PROPS: usize = 64;
+/// Largest PROPFIND response; above what `MAX_CHILDREN` ordinary entries need.
+const MAX_PROPFIND_BYTES: usize = 128 * 1024 * 1024;
+/// Longest escaped lock owner. It is repeated for every entry the lock covers.
+const MAX_OWNER_BYTES: usize = 1024;
 /// Failed sign-ins per IP and minute before the answer becomes 429.
 const AUTH_FAILURES_PER_MINUTE: u32 = 20;
 
@@ -684,8 +688,12 @@ fn wanted(body: &[u8]) -> Result<Wanted, Fail> {
             .unwrap_or_default()
     };
     if root.child("allprop").is_some() {
+        let include = root.child("include");
+        if include.is_some_and(|i| i.children.len() > MAX_PROPS) {
+            return Err(StatusCode::PAYLOAD_TOO_LARGE.into());
+        }
         let mut props: Vec<_> = all().into();
-        for extra in named(root.child("include")) {
+        for extra in named(include) {
             if !props.contains(&extra) {
                 props.push(extra);
             }
@@ -943,6 +951,10 @@ async fn propfind(ctx: &Ctx, body: Body) -> Reply {
             meta,
         }
         .write(&mut out, &wanted, dav, quota);
+        // Refused, not cut short, like a folder with too many entries.
+        if out.len() > MAX_PROPFIND_BYTES {
+            return Err(StatusCode::INSUFFICIENT_STORAGE.into());
+        }
     }
     Ok(xml_response(StatusCode::MULTI_STATUS, "multistatus", &out))
 }
@@ -1146,7 +1158,9 @@ async fn transfer(ctx: Arc<Ctx>, moving: bool) -> Reply {
         Some(_) => return Err(StatusCode::BAD_REQUEST.into()),
     };
 
-    let writes = ctx.dav.writes.lock().await;
+    // Held until a COPY has published too: nothing may lock or write the
+    // destination between the checks and that.
+    let _writes = ctx.dav.writes.lock().await;
     ctx.still_authorized().await?;
     let source = ctx.item().await?;
     let source_is_dir = require_removable(&source)?.is_dir();
@@ -1212,15 +1226,11 @@ async fn transfer(ctx: Arc<Ctx>, moving: bool) -> Reply {
             files::rename_path(state, &source.rel, destination, replace, &HeaderMap::new()).await?;
         }
         ctx.dav.locks.drop_tree(&source.rel);
+    } else if shallow && source_is_dir {
+        file_ops::create_directory(&target.path).await?;
+        ops::record_write(state, &target.path, &target.rel, true).await;
     } else {
-        // A large tree must not hold up every other write.
-        drop(writes);
-        if shallow && source_is_dir {
-            file_ops::create_directory(&target.path).await?;
-            ops::record_write(state, &target.path, &target.rel, true).await;
-        } else {
-            ops::copy_path(state, &source.rel, destination, replace).await?;
-        }
+        ops::copy_path(state, &source.rel, destination, replace).await?;
     }
     let status = if existed {
         StatusCode::NO_CONTENT
@@ -1295,6 +1305,9 @@ async fn lock(ctx: Arc<Ctx>, info: Option<Element>) -> Reply {
         },
         None => String::new(),
     };
+    if owner.len() > MAX_OWNER_BYTES {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE.into());
+    }
 
     let creating = item.meta.is_none();
     if creating {

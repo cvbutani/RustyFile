@@ -920,3 +920,78 @@ async fn junctions_never_leave_the_root() {
     assert!(outside.path().join("secret").exists());
     assert!(!outside.path().join("new").exists());
 }
+
+#[tokio::test]
+async fn propfind_output_is_bounded() {
+    let dav = Dav::new().await;
+    let include = format!(
+        "<D:propfind xmlns:D=\"DAV:\"><D:allprop/><D:include>{}</D:include></D:propfind>",
+        "<D:p/>".repeat(65)
+    );
+    let request = dav.req("PROPFIND", "/").header("Depth", "0").body(include);
+    assert_eq!(status(request).await, 413);
+
+    // Every property asked for is repeated for every entry.
+    for n in 0..5000 {
+        dav.app.write_file(&format!("many/{n}"), b"");
+    }
+    let props: String = (0..64)
+        .map(|n| format!("<x:{}{n}/>", "p".repeat(240)))
+        .collect();
+    let body = format!(
+        "<D:propfind xmlns:D=\"DAV:\" xmlns:x=\"{}\"><D:prop>{props}</D:prop></D:propfind>",
+        "n".repeat(250)
+    );
+    let request = dav.req("PROPFIND", "/many").header("Depth", "1").body(body);
+    assert_eq!(status(request).await, 507);
+    assert_eq!(dav.propfind("/many", "1").await.0, 207);
+}
+
+#[tokio::test]
+async fn lock_owners_are_bounded() {
+    let dav = Dav::new().await;
+    for owner in ["o".repeat(1025), "&amp;".repeat(300)] {
+        let body = LOCKINFO.replace("<D:href>me</D:href>", &owner);
+        assert_eq!(status(dav.req("LOCK", "/a").body(body)).await, 413);
+        assert!(!dav.exists("a"));
+    }
+    let body = LOCKINFO.replace("me", &"o".repeat(900));
+    assert_eq!(status(dav.req("LOCK", "/a").body(body)).await, 201);
+}
+
+/// A lock granted while a COPY is staging would not stop it from publishing.
+#[tokio::test]
+async fn copy_and_locks_do_not_interleave() {
+    const SIZE: u64 = 256 * 1024 * 1024;
+    let dav = Dav::new().await;
+    let root = dav.app.root_dir.path().to_path_buf();
+    std::fs::File::create(root.join("big"))
+        .unwrap()
+        .set_len(SIZE)
+        .unwrap();
+    dav.app.write_file("old", b"old");
+    dav.app.write_file("tree/keep", b"");
+    std::fs::hard_link(root.join("big"), root.join("tree/big")).unwrap();
+
+    for (from, to, result, size) in [
+        ("/big", "/old", 204, "old"),
+        ("/big", "/new", 201, "new"),
+        ("/tree", "/copy", 201, "copy/big"),
+    ] {
+        let copy = dav.req("COPY", from).header("Destination", dav.dest(to));
+        let copy = tokio::spawn(status(copy));
+        while !std::fs::read_dir(&root).unwrap().any(|e| {
+            let name = e.unwrap().file_name();
+            name.to_string_lossy().starts_with(".rustyfile_tmp_")
+        }) {
+            assert!(!copy.is_finished(), "{to}: copy was never seen staging");
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+        let (code, _) = dav.lock(to).await;
+        // Granted only once the copy is in place.
+        let published = std::fs::metadata(root.join(size)).map(|m| m.len()).ok();
+        assert_eq!(published, Some(SIZE), "{to}: locked before publish");
+        assert_eq!(code, 200, "{to}");
+        assert_eq!(copy.await.unwrap(), result, "{to}");
+    }
+}

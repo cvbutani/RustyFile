@@ -366,13 +366,13 @@ async fn tus_rejects_a_request_over_the_per_request_limit() {
 /// Like `TestApp::spawn`, but with a whole-file limit. The shared helper does
 /// not expose its config, so the state is assembled here.
 async fn spawn_with_max_file_bytes(max_file_bytes: u64) -> TestApp {
-    use rustyfile::state::{new_rate_limiter, AppState, SetupGuard};
+    use rustydrive::state::{new_rate_limiter, AppState, SetupGuard};
     use std::sync::Arc;
 
     let root_dir = tempfile::TempDir::new().unwrap();
     let data_dir = tempfile::TempDir::new().unwrap();
     let cache_dir = data_dir.path().join("cache");
-    let config = rustyfile::config::AppConfig {
+    let config = rustydrive::config::AppConfig {
         host: "127.0.0.1".into(),
         port: 0,
         root: root_dir.path().to_string_lossy().to_string(),
@@ -405,21 +405,23 @@ async fn spawn_with_max_file_bytes(max_file_bytes: u64) -> TestApp {
         ..Default::default()
     };
 
-    let pool = rustyfile::db::create_pool(&config).unwrap();
-    rustyfile::db::run_migrations(&pool).await.unwrap();
-    let deadline = rustyfile::db::get_or_create_setup_deadline(&pool, 5)
+    let pool = rustydrive::db::create_pool(&config).unwrap();
+    rustydrive::db::run_migrations(&pool).await.unwrap();
+    let deadline = rustydrive::db::get_or_create_setup_deadline(&pool, 5)
         .await
         .unwrap();
-    let jwt_secret = rustyfile::db::get_or_create_jwt_secret(&pool)
+    let jwt_secret = rustydrive::db::get_or_create_jwt_secret(&pool)
         .await
         .unwrap();
-    let media_secret = rustyfile::db::get_or_create_media_secret(&pool)
+    let media_secret = rustydrive::db::get_or_create_media_secret(&pool)
         .await
         .unwrap();
     let canonical_root = Arc::new(root_dir.path().canonicalize().unwrap());
     let limiter = || new_rate_limiter(std::num::NonZeroU32::new(120).unwrap(), 60);
-    let search_indexer =
-        rustyfile::services::search_index::SearchIndexer::new(pool.clone(), canonical_root.clone());
+    let search_indexer = rustydrive::services::search_index::SearchIndexer::new(
+        pool.clone(),
+        canonical_root.clone(),
+    );
 
     let state = AppState {
         db: pool.clone(),
@@ -437,13 +439,13 @@ async fn spawn_with_max_file_bytes(max_file_bytes: u64) -> TestApp {
         account_limiter: limiter(),
         // Never verified: these tests only create the first admin.
         dummy_hash: "unused".into(),
-        dir_cache: rustyfile::services::cache::DirCache::new(100, 30),
-        thumb_worker: rustyfile::services::thumbnail::ThumbWorker::new(
+        dir_cache: rustydrive::services::cache::DirCache::new(100, 30),
+        thumb_worker: rustydrive::services::thumbnail::ThumbWorker::new(
             1,
             cache_dir.join("thumbs"),
             512,
         ),
-        transcoder: rustyfile::services::transcoder::HlsTranscoder::new(
+        transcoder: rustydrive::services::transcoder::HlsTranscoder::new(
             cache_dir.join("hls"),
             1,
             10,
@@ -457,7 +459,7 @@ async fn spawn_with_max_file_bytes(max_file_bytes: u64) -> TestApp {
     };
 
     let state_for_test = state.clone();
-    let router = rustyfile::api::build_router(state);
+    let router = rustydrive::api::build_router(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     tokio::spawn(async move {
@@ -1033,7 +1035,7 @@ async fn tus_expiry_completes_a_stored_but_unmarked_upload() {
     // The first tick runs immediately.
     let shutdown = tokio_util::sync::CancellationToken::new();
     let cache_dir = app.data_dir.path().join("cache");
-    rustyfile::api::tus::spawn_cleanup_task(
+    rustydrive::api::tus::spawn_cleanup_task(
         app.db.clone(),
         cache_dir.to_string_lossy().to_string(),
         shutdown.clone(),

@@ -8,8 +8,8 @@ export default function Brand({ size = 28 }: { size?: number }) {
         <source srcSet={symbolDark} media="(prefers-color-scheme: dark)" />
         <img src={symbolLight} alt="" width={size} height={size} />
       </picture>
-      <span className="font-display font-bold text-[27px] leading-none uppercase tracking-[0.045em] text-ink">
-        RustyFile
+      <span className={`font-display font-bold ${size < 28 ? 'text-[22px]' : 'text-[27px]'} leading-none uppercase tracking-[0.045em] text-ink`}>
+        RustyDrive
       </span>
     </span>
   )

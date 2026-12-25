@@ -4,14 +4,14 @@ use reqwest::Client;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 
-use rustyfile::api::build_router;
-use rustyfile::config::AppConfig;
-use rustyfile::db::{
+use rustydrive::api::build_router;
+use rustydrive::config::AppConfig;
+use rustydrive::db::{
     create_pool, get_or_create_jwt_secret, get_or_create_media_secret, run_migrations,
 };
-use rustyfile::services::search_index::SearchIndexer;
-use rustyfile::services::SearchIndex;
-use rustyfile::state::{AppState, SetupGuard};
+use rustydrive::services::search_index::SearchIndexer;
+use rustydrive::services::SearchIndex;
+use rustydrive::state::{AppState, SetupGuard};
 
 #[allow(dead_code)]
 pub struct TestApp {
@@ -78,7 +78,7 @@ impl TestApp {
             .expect("Failed to run migrations");
 
         let setup_deadline =
-            rustyfile::db::get_or_create_setup_deadline(&pool, config.setup_timeout_minutes)
+            rustydrive::db::get_or_create_setup_deadline(&pool, config.setup_timeout_minutes)
                 .await
                 .expect("Failed to get setup deadline");
         let setup_guard = Arc::new(SetupGuard::from_deadline(setup_deadline));
@@ -95,16 +95,17 @@ impl TestApp {
                 .expect("Root temp dir must be canonicalizable"),
         );
 
-        let shared_name = rustyfile::services::access::ensure_shared_folder(&pool, &canonical_root)
-            .await
-            .expect("Failed to create the shared folder");
+        let shared_name =
+            rustydrive::services::access::ensure_shared_folder(&pool, &canonical_root)
+                .await
+                .expect("Failed to create the shared folder");
 
         let login_limiter =
-            rustyfile::state::new_rate_limiter(std::num::NonZeroU32::new(100).unwrap(), 60);
+            rustydrive::state::new_rate_limiter(std::num::NonZeroU32::new(100).unwrap(), 60);
         let password_limiter =
-            rustyfile::state::new_rate_limiter(std::num::NonZeroU32::new(100).unwrap(), 60);
+            rustydrive::state::new_rate_limiter(std::num::NonZeroU32::new(100).unwrap(), 60);
         let account_limiter =
-            rustyfile::state::new_rate_limiter(std::num::NonZeroU32::new(100).unwrap(), 60);
+            rustydrive::state::new_rate_limiter(std::num::NonZeroU32::new(100).unwrap(), 60);
 
         let dummy_hash: Arc<str> = {
             use argon2::password_hash::SaltString;
@@ -117,16 +118,16 @@ impl TestApp {
                 .into()
         };
 
-        let dir_cache = rustyfile::services::cache::DirCache::new(100, 30);
+        let dir_cache = rustydrive::services::cache::DirCache::new(100, 30);
 
         let thumb_cache_dir = data_dir.path().join("cache").join("thumbs");
         std::fs::create_dir_all(&thumb_cache_dir).expect("Failed to create thumb cache dir");
         let thumb_worker =
-            rustyfile::services::thumbnail::ThumbWorker::new(2, thumb_cache_dir, 512);
+            rustydrive::services::thumbnail::ThumbWorker::new(2, thumb_cache_dir, 512);
 
         let hls_dir = data_dir.path().join("cache").join("hls");
         std::fs::create_dir_all(&hls_dir).expect("Failed to create HLS cache dir");
-        let transcoder = rustyfile::services::transcoder::HlsTranscoder::new(hls_dir, 2, 10);
+        let transcoder = rustydrive::services::transcoder::HlsTranscoder::new(hls_dir, 2, 10);
         let hls_sources = moka::future::Cache::builder()
             .max_capacity(100)
             .time_to_idle(std::time::Duration::from_secs(300))
@@ -147,7 +148,7 @@ impl TestApp {
         let search_indexer_for_test = search_indexer.clone();
 
         let (fs_events, _) =
-            tokio::sync::broadcast::channel(rustyfile::services::watcher::FS_EVENTS_CAPACITY);
+            tokio::sync::broadcast::channel(rustydrive::services::watcher::FS_EVENTS_CAPACITY);
 
         let db_for_test = pool.clone();
 
@@ -171,7 +172,7 @@ impl TestApp {
             transcoder,
             hls_sources,
             search_indexer,
-            api_limiter: rustyfile::state::new_rate_limiter(
+            api_limiter: rustydrive::state::new_rate_limiter(
                 std::num::NonZeroU32::new(120).unwrap(),
                 60,
             ),
@@ -182,7 +183,7 @@ impl TestApp {
 
         // Live filesystem watcher, as in production (cache invalidation,
         // search indexing, SSE events).
-        rustyfile::services::watcher::spawn(&state, tokio_util::sync::CancellationToken::new());
+        rustydrive::services::watcher::spawn(&state, tokio_util::sync::CancellationToken::new());
 
         let state_for_test = state.clone();
         let app = build_router(state);

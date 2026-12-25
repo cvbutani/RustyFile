@@ -1,6 +1,6 @@
 [advisories]
 # All three are pulled in by jsonwebtoken's `rust_crypto` feature, for RSA and
-# EdDSA signing that RustyFile never uses (tokens are HS256 only), and have no
+# EdDSA signing that RustyDrive never uses (tokens are HS256 only), and have no
 # release compatible with jsonwebtoken 10.
 ignore = [
     "RUSTSEC-2023-0071", # rsa: timing side channel

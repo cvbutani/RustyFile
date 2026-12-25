@@ -1,8 +1,8 @@
 mod helpers;
 
 use helpers::TestApp;
-use rustyfile::db::get_or_create_media_secret;
-use rustyfile::services::media_sign::{build_signed_download_url, now_unix, sign_for_user};
+use rustydrive::db::get_or_create_media_secret;
+use rustydrive::services::media_sign::{build_signed_download_url, now_unix, sign_for_user};
 
 async fn request_signed_url(app: &TestApp, token: &str, path: &str) -> serde_json::Value {
     let resp = app

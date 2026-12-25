@@ -7,12 +7,12 @@ use tokio::signal;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
-use rustyfile::api;
-use rustyfile::config::{AppConfig, CliCommand};
-use rustyfile::db;
-use rustyfile::services::backup;
-use rustyfile::services::search_index::SearchIndex;
-use rustyfile::state::{AppState, SetupGuard};
+use rustydrive::api;
+use rustydrive::config::{self, AppConfig, CliCommand};
+use rustydrive::db;
+use rustydrive::services::backup;
+use rustydrive::services::search_index::SearchIndex;
+use rustydrive::state::{AppState, SetupGuard};
 
 /// Login attempts allowed per IP within the window.
 const LOGIN_LIMITER_BURST: u32 = 10;
@@ -73,11 +73,19 @@ fn hls_cache_dir(config: &AppConfig) -> PathBuf {
     PathBuf::from(&config.cache_dir).join("hls")
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
-    if let Some(code) = rustyfile::services::extract::maybe_run_pdf_worker() {
+fn main() -> anyhow::Result<()> {
+    if let Some(code) = rustydrive::services::extract::maybe_run_pdf_worker() {
         std::process::exit(code);
     }
+    // Before the runtime: changing the environment needs a single thread.
+    config::apply_legacy_env();
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run())
+}
+
+async fn run() -> anyhow::Result<()> {
     let (config, command) = AppConfig::load()?;
     init_logging(&config);
 
@@ -85,7 +93,7 @@ async fn main() -> anyhow::Result<()> {
         return restore(&config, &snapshot);
     }
 
-    tracing::info!("Starting RustyFile v{}", env!("CARGO_PKG_VERSION"));
+    tracing::info!("Starting RustyDrive v{}", env!("CARGO_PKG_VERSION"));
     config.log_security_warnings();
 
     tokio::fs::create_dir_all(&config.root).await?;
@@ -139,18 +147,18 @@ async fn main() -> anyhow::Result<()> {
     ensure_outside_root(&canonical_root, &config.cache_dir, "cache_dir")?;
 
     let shared_name =
-        rustyfile::services::access::ensure_shared_folder(&pool, &canonical_root).await?;
-    rustyfile::services::access::ensure_home_folders(&pool, &canonical_root).await?;
+        rustydrive::services::access::ensure_shared_folder(&pool, &canonical_root).await?;
+    rustydrive::services::access::ensure_home_folders(&pool, &canonical_root).await?;
 
-    let login_limiter = rustyfile::state::new_rate_limiter(
+    let login_limiter = rustydrive::state::new_rate_limiter(
         std::num::NonZeroU32::new(LOGIN_LIMITER_BURST).unwrap(),
         LOGIN_LIMITER_WINDOW_SECS,
     );
-    let password_limiter = rustyfile::state::new_rate_limiter(
+    let password_limiter = rustydrive::state::new_rate_limiter(
         std::num::NonZeroU32::new(PASSWORD_LIMITER_BURST).unwrap(),
         LOGIN_LIMITER_WINDOW_SECS,
     );
-    let account_limiter = rustyfile::state::new_rate_limiter(
+    let account_limiter = rustydrive::state::new_rate_limiter(
         std::num::NonZeroU32::new(ACCOUNT_LIMITER_BURST).unwrap(),
         ACCOUNT_LIMITER_WINDOW_SECS,
     );
@@ -178,11 +186,11 @@ async fn main() -> anyhow::Result<()> {
     );
 
     let dir_cache =
-        rustyfile::services::cache::DirCache::new(DIR_CACHE_CAPACITY, DIR_CACHE_TTL_SECS);
+        rustydrive::services::cache::DirCache::new(DIR_CACHE_CAPACITY, DIR_CACHE_TTL_SECS);
 
     let thumb_cache_dir = thumb_cache_dir(&config);
     create_restricted_dir(&thumb_cache_dir).await?;
-    let thumb_worker = rustyfile::services::thumbnail::ThumbWorker::new(
+    let thumb_worker = rustydrive::services::thumbnail::ThumbWorker::new(
         THUMB_WORKER_CONCURRENCY,
         thumb_cache_dir,
         THUMB_MAX_DIMENSION,
@@ -190,12 +198,12 @@ async fn main() -> anyhow::Result<()> {
 
     let hls_dir = hls_cache_dir(&config);
     create_restricted_dir(&hls_dir).await?;
-    let transcoder = rustyfile::services::transcoder::HlsTranscoder::new(
+    let transcoder = rustydrive::services::transcoder::HlsTranscoder::new(
         hls_dir,
         TRANSCODER_CONCURRENCY,
         TRANSCODER_SEGMENT_SECS,
     );
-    let hls_sources: moka::future::Cache<String, rustyfile::state::HlsSource> =
+    let hls_sources: moka::future::Cache<String, rustydrive::state::HlsSource> =
         moka::future::Cache::builder()
             .max_capacity(HLS_SOURCES_CAPACITY)
             .time_to_idle(std::time::Duration::from_secs(
@@ -203,17 +211,19 @@ async fn main() -> anyhow::Result<()> {
             ))
             .build();
 
-    let api_limiter = rustyfile::state::new_rate_limiter(
+    let api_limiter = rustydrive::state::new_rate_limiter(
         std::num::NonZeroU32::new(config.api_rate_limit)
             .unwrap_or(std::num::NonZeroU32::new(API_LIMITER_FALLBACK).unwrap()),
         API_LIMITER_WINDOW_SECS,
     );
 
-    let search_indexer =
-        rustyfile::services::search_index::SearchIndexer::new(pool.clone(), canonical_root.clone());
+    let search_indexer = rustydrive::services::search_index::SearchIndexer::new(
+        pool.clone(),
+        canonical_root.clone(),
+    );
 
     let (fs_events, _) =
-        tokio::sync::broadcast::channel(rustyfile::services::watcher::FS_EVENTS_CAPACITY);
+        tokio::sync::broadcast::channel(rustydrive::services::watcher::FS_EVENTS_CAPACITY);
 
     let config = Arc::new(config);
 
@@ -272,7 +282,7 @@ async fn main() -> anyhow::Result<()> {
 
     // Debounced filesystem watcher: cache invalidation, search indexing, and
     // live SSE events.
-    rustyfile::services::watcher::spawn(&state, shutdown_token.clone());
+    rustydrive::services::watcher::spawn(&state, shutdown_token.clone());
 
     // ── Background cleanup tasks ──────────────────────────────────────────────
     api::tus::spawn_cleanup_task(
@@ -288,7 +298,7 @@ async fn main() -> anyhow::Result<()> {
     ));
 
     // OCR, when enabled.
-    if let Some(worker) = rustyfile::services::ocr::OcrWorker::from_config(
+    if let Some(worker) = rustydrive::services::ocr::OcrWorker::from_config(
         &state.config,
         state.db.clone(),
         state.canonical_root.clone(),
@@ -297,14 +307,14 @@ async fn main() -> anyhow::Result<()> {
     }
 
     // Delta-sync change journal retention.
-    rustyfile::services::change_log::spawn_cleanup_task(
+    rustydrive::services::change_log::spawn_cleanup_task(
         state.db.clone(),
         state.config.changes_retention_days,
         shutdown_token.clone(),
     );
 
     // Trash retention.
-    rustyfile::services::trash::spawn_cleanup_task(
+    rustydrive::services::trash::spawn_cleanup_task(
         state.db.clone(),
         state.config.data_dir.clone(),
         state.canonical_root.clone(),
@@ -313,14 +323,14 @@ async fn main() -> anyhow::Result<()> {
     );
 
     // Activity log retention.
-    rustyfile::services::activity::spawn_cleanup_task(
+    rustydrive::services::activity::spawn_cleanup_task(
         state.db.clone(),
         state.config.activity_retention_days,
         shutdown_token.clone(),
     );
 
     // Version history retention.
-    rustyfile::services::versions::spawn_cleanup_task(
+    rustydrive::services::versions::spawn_cleanup_task(
         state.db.clone(),
         state.config.data_dir.clone(),
         state.config.max_versions_per_file,
@@ -332,7 +342,7 @@ async fn main() -> anyhow::Result<()> {
     {
         let hls_dir = state.transcoder.segment_dir().to_path_buf();
         let token = shutdown_token.clone();
-        tokio::spawn(rustyfile::services::transcoder::cleanup_hls_segments(
+        tokio::spawn(rustydrive::services::transcoder::cleanup_hls_segments(
             hls_dir, token,
         ));
     }
@@ -341,7 +351,7 @@ async fn main() -> anyhow::Result<()> {
     {
         let thumb_dir = state.thumb_worker.cache_dir().to_path_buf();
         let token = shutdown_token.clone();
-        tokio::spawn(rustyfile::services::thumbnail::cleanup_thumbnails(
+        tokio::spawn(rustydrive::services::thumbnail::cleanup_thumbnails(
             thumb_dir, token,
         ));
     }
@@ -355,7 +365,7 @@ async fn main() -> anyhow::Result<()> {
             state.api_limiter.clone(),
         ];
         let token = shutdown_token.clone();
-        tokio::spawn(rustyfile::state::rate_limiter_maintenance(limiters, token));
+        tokio::spawn(rustydrive::state::rate_limiter_maintenance(limiters, token));
     }
 
     let app = api::build_router(state);
@@ -365,11 +375,11 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!("Listening on http://{addr}");
 
     tokio::spawn(shutdown_signal(shutdown_token.clone()));
-    rustyfile::server::serve(
+    rustydrive::server::serve(
         listener,
         app,
         shutdown_token,
-        rustyfile::server::HEADER_READ_TIMEOUT,
+        rustydrive::server::HEADER_READ_TIMEOUT,
     )
     .await?;
 

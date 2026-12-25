@@ -20,7 +20,7 @@ impl Dav {
         Self::with(|_| {}).await
     }
 
-    async fn with(adjust: impl FnOnce(&mut rustyfile::config::AppConfig)) -> Self {
+    async fn with(adjust: impl FnOnce(&mut rustydrive::config::AppConfig)) -> Self {
         let app = TestApp::spawn_with(|config| {
             config.dav_enabled = true;
             adjust(config);
@@ -225,7 +225,7 @@ async fn every_method_needs_an_api_token() {
         assert_eq!(res.status(), 401, "{method} without credentials");
         assert_eq!(
             res.headers()["www-authenticate"],
-            "Basic realm=\"RustyFile\""
+            "Basic realm=\"RustyDrive\""
         );
         for password in ["supersecure1", dav.jwt.as_str(), "rf_wrong"] {
             let code = status(request().basic_auth("admin", Some(password))).await;
@@ -828,11 +828,11 @@ async fn locks_expire_and_go_with_their_file() {
     let dav = Dav::new().await;
     let request = dav
         .req("LOCK", "/a")
-        .header("Timeout", "Second-1")
+        .header("Timeout", "Second-5")
         .body(LOCKINFO);
     assert_eq!(status(request).await, 201);
     assert_eq!(dav.put("/a", "x").await, 423);
-    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(5100)).await;
     assert_eq!(dav.put("/a", "x").await, 204);
 
     let (_, token) = dav.lock("/a").await;

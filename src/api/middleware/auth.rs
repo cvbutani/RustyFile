@@ -99,7 +99,10 @@ pub(crate) async fn authenticate_headers(
 pub(crate) async fn principal_is_active(state: &AppState, principal: &Principal) -> bool {
     let now = chrono::Utc::now().timestamp();
     match principal {
-        Principal::Jwt { sid, jti, .. } => session_repo::is_current(&state.db, sid, jti, now)
+        // The request proved the current key when it arrived. A refresh since
+        // then rotates the key but leaves the session alive; only revocation or
+        // expiry ends it.
+        Principal::Jwt { sid, .. } => session_repo::is_active(&state.db, sid, now)
             .await
             .unwrap_or(false),
         Principal::ApiToken { id, .. } => token_repo::is_active_by_id(&state.db, *id, now)

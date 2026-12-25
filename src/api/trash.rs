@@ -59,6 +59,27 @@ pub struct TrashItemResult {
     pub error: Option<String>,
 }
 
+impl TrashItemResult {
+    fn done(id: i64, path: Option<String>) -> Self {
+        Self {
+            id,
+            status: StatusCode::OK.as_u16(),
+            path,
+            error: None,
+        }
+    }
+
+    fn failed(id: i64, error: AppError) -> Self {
+        let (status, message) = error.into_parts();
+        Self {
+            id,
+            status: status.as_u16(),
+            path: None,
+            error: Some(message),
+        }
+    }
+}
+
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct TrashBulkResponse {
     /// One per entry: in request order for restore.
@@ -82,6 +103,47 @@ pub(crate) async fn list_trash(
     Ok(Json(TrashListResponse { entries }))
 }
 
+/// Restores one entry and records it in the change journal. Returns where it
+/// went and whether it is a folder; the caller indexes it with [`reindex`].
+async fn restore_one(state: &AppState, id: i64, rename: bool) -> Result<(String, bool), AppError> {
+    let entry = trash_repo::find(&state.db, id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Trash entry not found".into()))?;
+
+    let path = trash::restore(
+        &state.db,
+        &state.config.data_dir,
+        &state.canonical_root,
+        id,
+        rename,
+        &state.blocked_extensions,
+    )
+    .await?;
+
+    change_log::record_best_effort(&state.db, &path, ChangeKind::Created, None).await;
+    Ok((path, entry.is_dir))
+}
+
+/// Brings the search index up to date in the background with what was restored,
+/// given as `(path, is_dir)`.
+fn reindex(state: &AppState, restored: Vec<(String, bool)>) {
+    if restored.is_empty() {
+        return;
+    }
+    // A restored file can be indexed directly; a restored directory may hold
+    // many files, so rebuild the index, once however many there are.
+    let indexer = state.search_indexer.clone();
+    tokio::spawn(async move {
+        if restored.iter().any(|(_, is_dir)| *is_dir) {
+            let _ = indexer.full_reindex().await;
+        } else {
+            for (path, _) in restored {
+                let _ = indexer.upsert(&path).await;
+            }
+        }
+    });
+}
+
 #[utoipa::path(
     post,
     path = "/api/trash/{id}/restore",
@@ -103,35 +165,8 @@ pub(crate) async fn restore_entry(
     Path(id): Path<i64>,
     Query(query): Query<RestoreQuery>,
 ) -> Result<Json<RestoreResponse>, AppError> {
-    let entry = trash_repo::find(&state.db, id)
-        .await?
-        .ok_or_else(|| AppError::NotFound("Trash entry not found".into()))?;
-
-    let path = trash::restore(
-        &state.db,
-        &state.config.data_dir,
-        &state.canonical_root,
-        id,
-        query.rename.unwrap_or(false),
-        &state.blocked_extensions,
-    )
-    .await?;
-
-    // A restored file can be indexed directly; a restored directory may hold
-    // many files, so rebuild the index in the background.
-    let indexer = state.search_indexer.clone();
-    if entry.is_dir {
-        tokio::spawn(async move {
-            let _ = indexer.full_reindex().await;
-        });
-    } else {
-        let idx_path = path.clone();
-        tokio::spawn(async move {
-            let _ = indexer.upsert(&idx_path).await;
-        });
-    }
-
-    change_log::record_best_effort(&state.db, &path, ChangeKind::Created, None).await;
+    let (path, is_dir) = restore_one(&state, id, query.rename.unwrap_or(false)).await?;
+    reindex(&state, vec![(path.clone(), is_dir)]);
 
     Ok(Json(RestoreResponse {
         message: format!("Restored to {path}"),
@@ -155,13 +190,12 @@ pub(crate) async fn purge_entry(
     State(state): State<AppState>,
     Path(id): Path<i64>,
 ) -> Result<StatusCode, AppError> {
-    trash::purge(&state.db, &state.config.data_dir, id).await?;
+    trash::purge(&state.db, &state.config.data_dir, &state.canonical_root, id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-// Stub. One entry failing must not stop the rest; each needs the follow-up of
-// `restore_entry` (reindex, change log). Run the work in a spawned task so that
-// a timeout cannot stop it halfway.
+// The work runs in a spawned task so that a timeout or a dropped connection
+// cannot stop it halfway.
 #[utoipa::path(
     post,
     path = "/api/trash/restore",
@@ -183,11 +217,26 @@ pub(crate) async fn restore_entries(
 ) -> Result<Json<TrashBulkResponse>, AppError> {
     require_fresh_principal(&state, &principal).await?;
     check_bulk_len(body.ids.len())?;
-    Err(AppError::NotImplemented)
+    let task = tokio::spawn(async move {
+        let mut results = Vec::with_capacity(body.ids.len());
+        let mut restored = Vec::new();
+        for id in body.ids {
+            results.push(match restore_one(&state, id, body.rename).await {
+                Ok((path, is_dir)) => {
+                    restored.push((path.clone(), is_dir));
+                    TrashItemResult::done(id, Some(path))
+                }
+                Err(e) => TrashItemResult::failed(id, e),
+            });
+        }
+        reindex(&state, restored);
+        results
+    });
+    finish(task).await
 }
 
-// Stub. Purges every entry with `trash::purge` (no item limit), carrying on
-// past failures, in a spawned task.
+// Purges every entry (no item limit), carrying on past failures, in a spawned
+// task.
 #[utoipa::path(
     delete,
     path = "/api/trash",
@@ -204,7 +253,34 @@ pub(crate) async fn empty_trash(
     Extension(principal): Extension<Principal>,
 ) -> Result<Json<TrashBulkResponse>, AppError> {
     require_fresh_principal(&state, &principal).await?;
-    Err(AppError::NotImplemented)
+    let entries = trash_repo::list(&state.db).await?;
+    let task = tokio::spawn(async move {
+        let mut results = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let purged = trash::purge(
+                &state.db,
+                &state.config.data_dir,
+                &state.canonical_root,
+                entry.id,
+            )
+            .await;
+            results.push(match purged {
+                Ok(()) => TrashItemResult::done(entry.id, None),
+                Err(e) => TrashItemResult::failed(entry.id, e),
+            });
+        }
+        results
+    });
+    finish(task).await
+}
+
+async fn finish(
+    task: tokio::task::JoinHandle<Vec<TrashItemResult>>,
+) -> Result<Json<TrashBulkResponse>, AppError> {
+    let results = task
+        .await
+        .map_err(|e| AppError::Internal(format!("trash task failed: {e}")))?;
+    Ok(Json(TrashBulkResponse { results }))
 }
 
 pub fn routes(state: AppState) -> Router<AppState> {

@@ -10,8 +10,9 @@ use deadpool_sqlite::Pool;
 use tokio_util::sync::CancellationToken;
 
 use crate::db::trash_repo::{self, TrashEntry};
+use crate::db::version_repo;
 use crate::error::AppError;
-use crate::services::file_ops;
+use crate::services::{file_ops, versions};
 
 const CLEANUP_INTERVAL_SECS: u64 = 24 * 60 * 60;
 
@@ -129,24 +130,51 @@ pub async fn restore(
         .unwrap_or(entry.original_path))
 }
 
-/// Permanently deletes one trashed item.
-pub async fn purge(pool: &Pool, data_dir: &str, id: i64) -> Result<(), AppError> {
+/// Permanently deletes one trashed item. History of files that are in the
+/// storage root now is kept.
+pub async fn purge(
+    pool: &Pool,
+    data_dir: &str,
+    canonical_root: &Path,
+    id: i64,
+) -> Result<(), AppError> {
     let entry = trash_repo::find(pool, id)
         .await?
         .ok_or_else(|| AppError::NotFound("Trash entry not found".into()))?;
 
     remove_payload(data_dir, &entry).await?;
-    if let Err(e) = crate::services::versions::purge_path_versions(
-        pool,
-        data_dir,
-        &entry.original_path,
-        Some(entry.trashed_at),
-    )
-    .await
-    {
+    if let Err(e) = purge_dead_versions(pool, data_dir, canonical_root, &entry).await {
         tracing::warn!("Failed to purge file versions for trashed path: {e}");
     }
     trash_repo::delete(pool, id).await?;
+    Ok(())
+}
+
+/// Removes the history of a purged entry, except where a file is there now.
+/// Versions are keyed by path, so one renamed onto the trashed path brought its
+/// older history with it, and nothing tells the two apart.
+async fn purge_dead_versions(
+    pool: &Pool,
+    data_dir: &str,
+    canonical_root: &Path,
+    entry: &TrashEntry,
+) -> Result<(), AppError> {
+    let root = &entry.original_path;
+    let not_after = Some(entry.trashed_at);
+    let live = versions::live_version_paths(pool, canonical_root, root).await?;
+    if live.is_empty() {
+        return versions::purge_path_versions(pool, data_dir, root, not_after).await;
+    }
+
+    let prefix = format!("{root}/");
+    for path in version_repo::distinct_paths(pool).await? {
+        // Purging a path also purges everything below it.
+        let below = format!("{path}/");
+        let spares_live = !live.iter().any(|l| *l == path || l.starts_with(&below));
+        if (path == *root || path.starts_with(&prefix)) && spares_live {
+            versions::purge_path_versions(pool, data_dir, &path, not_after).await?;
+        }
+    }
     Ok(())
 }
 
@@ -160,7 +188,7 @@ pub async fn purge_expired(pool: &Pool, data_dir: &str, cutoff_ts: i64) -> Resul
             tracing::warn!(id = entry.id, "Failed to remove trashed payload: {e}");
             continue;
         }
-        if let Err(e) = crate::services::versions::purge_path_versions(
+        if let Err(e) = versions::purge_path_versions(
             pool,
             data_dir,
             &entry.original_path,

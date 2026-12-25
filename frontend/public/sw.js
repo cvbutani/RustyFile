@@ -1,9 +1,9 @@
-// Minimal offline shell for the RustyFile web UI.
+// Minimal offline shell for the RustyDrive web UI.
 //
 // API responses are never cached: the app is a file browser and stale data
 // would be misleading. Only the app shell and static assets are cached, so
 // the UI can open offline and show its own error states.
-const CACHE = 'rustyfile-shell-v1'
+const CACHE = 'rustydrive-shell-v2'
 const SHELL = ['/']
 
 self.addEventListener('install', (event) => {

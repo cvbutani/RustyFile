@@ -325,6 +325,8 @@ pub struct SearchQuery {
     pub after: Option<String>,
     pub before: Option<String>,
     pub path: Option<String>,
+    /// Only items carrying this tag id.
+    pub tag: Option<i64>,
     #[serde(default = "default_limit")]
     pub limit: u32,
     #[serde(default)]
@@ -883,6 +885,15 @@ impl SearchIndex for SearchIndexer {
                         conditions.push("is_dir = 1".to_string());
                     }
                 }
+            }
+
+            if let Some(tag) = query.tag {
+                conditions.push(format!(
+                    "fi.path IN (SELECT path FROM tagged \
+                     WHERE trash_id = 0 AND tag_id = ?{next_param})"
+                ));
+                param_values.push(Box::new(tag));
+                next_param += 1;
             }
 
             if let Some(min) = query.min_size {

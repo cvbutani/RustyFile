@@ -1197,3 +1197,267 @@ async fn upgrading_keeps_the_existing_files_for_the_admin() {
         .unwrap();
     assert_eq!(&*name, "Shared (2)");
 }
+
+/// The paths `user` sees as tagged.
+async fn tagged(drive: &Drive, user: &User) -> Vec<String> {
+    let (status, body) = drive.get(user, "/api/tags/assignments").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["path"].as_str().unwrap().to_string())
+        .collect()
+}
+
+async fn new_tag(drive: &Drive, user: &User, name: &str) -> i64 {
+    let (status, body) = drive
+        .post(
+            user,
+            "/api/tags",
+            json!({ "name": name, "color": "#AA0000" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    body["id"].as_i64().unwrap()
+}
+
+async fn tag(drive: &Drive, user: &User, id: i64, path: &str) -> StatusCode {
+    let url = format!("/api/tags/{id}/files/{path}");
+    send(drive.req(user, Method::PUT, &url)).await.0
+}
+
+async fn comment(drive: &Drive, user: &User, path: &str, body: &str) -> (StatusCode, Value) {
+    let url = format!("/api/comments/files/{path}");
+    drive.post(user, &url, json!({ "body": body })).await
+}
+
+/// The comment bodies `user` reads on `path`.
+async fn comments(drive: &Drive, user: &User, path: &str) -> Vec<String> {
+    let (status, body) = drive
+        .get(user, &format!("/api/comments/files/{path}"))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{path}: {body}");
+    body["comments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["body"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn tags_are_confined() {
+    let drive = Drive::new().await;
+    let (admin, bob) = (&drive.admin, &drive.bob);
+    let id = new_tag(&drive, admin, "Important").await;
+    assert_eq!(
+        tag(&drive, admin, id, "adminsecret.txt").await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        tag(&drive, admin, id, "admindir").await,
+        StatusCode::NO_CONTENT
+    );
+
+    assert_eq!(tagged(&drive, bob).await, Vec::<String>::new());
+    let home = drive.home(admin).await;
+    assert_eq!(home, "");
+    for path in [
+        "adminsecret.txt",
+        ".rustyfile_shared",
+        "Shared/%2e%2e/adminsecret.txt",
+    ] {
+        assert!(tag(&drive, bob, id, path).await.is_client_error(), "{path}");
+        let url = format!("/api/tags/{id}/files/{path}");
+        assert!(drive.delete(bob, &url).await.0.is_client_error(), "{path}");
+    }
+    assert_eq!(tagged(&drive, admin).await, ["admindir", "adminsecret.txt"]);
+
+    // Only the creator or an admin changes a tag; anyone may apply it.
+    let url = format!("/api/tags/{id}");
+    let rename = drive
+        .req(bob, Method::PATCH, &url)
+        .json(&json!({ "name": "x" }));
+    assert_eq!(send(rename).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(drive.delete(bob, &url).await.0, StatusCode::FORBIDDEN);
+    let (status, _) = drive
+        .post(
+            bob,
+            "/api/tags",
+            json!({ "name": "important", "color": "#000000" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(drive.put(bob, "mine.txt", "x").await, StatusCode::OK);
+    assert_eq!(
+        tag(&drive, bob, id, "mine.txt").await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(tagged(&drive, bob).await, ["mine.txt"]);
+    let mine = new_tag(&drive, bob, "Mine").await;
+    assert_eq!(
+        drive.delete(admin, &format!("/api/tags/{mine}")).await.0,
+        StatusCode::NO_CONTENT
+    );
+
+    drive.app.reindex().await;
+    let query = format!("/api/fs/search?q=a&tag={id}");
+    let (status, found) = drive.get(bob, &query).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_no_leak(&found);
+    let (_, found) = drive.get(admin, &query).await;
+    assert_eq!(found["total"], 2, "{found}");
+
+    assert_eq!(drive.delete(admin, &url).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(tagged(&drive, admin).await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn comments_are_confined() {
+    let drive = Drive::new().await;
+    let (admin, bob) = (&drive.admin, &drive.bob);
+    let (status, private) = comment(&drive, admin, "adminsecret.txt", "zebra note").await;
+    assert_eq!(status, StatusCode::CREATED, "{private}");
+    let private = private["id"].as_i64().unwrap();
+
+    let (status, body) = drive.get(bob, "/api/comments/files/adminsecret.txt").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_no_leak(&body);
+    assert!(comment(&drive, bob, "adminsecret.txt", "hi")
+        .await
+        .0
+        .is_client_error());
+    let url = format!("/api/comments/{private}");
+    let edit = drive
+        .req(bob, Method::PATCH, &url)
+        .json(&json!({ "body": "x" }));
+    assert_eq!(send(edit).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(drive.delete(bob, &url).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(
+        comment(&drive, bob, "Shared", "  ").await.0,
+        StatusCode::BAD_REQUEST
+    );
+
+    // In the shared folder: everyone reads, only the author edits, the author
+    // and an admin delete.
+    assert_eq!(drive.put(admin, "Shared/a.txt", "x").await, StatusCode::OK);
+    let (_, theirs) = comment(&drive, admin, "Shared/a.txt", "from admin").await;
+    let (_, own) = comment(&drive, bob, "Shared/a.txt", "from bob").await;
+    assert_eq!(
+        comments(&drive, bob, "Shared/a.txt").await,
+        ["from admin", "from bob"]
+    );
+    let theirs = format!("/api/comments/{}", theirs["id"]);
+    let own = format!("/api/comments/{}", own["id"]);
+    for (user, url, expected) in [
+        (bob, &theirs, StatusCode::FORBIDDEN),
+        (admin, &own, StatusCode::FORBIDDEN),
+        (bob, &own, StatusCode::OK),
+    ] {
+        let edit = drive
+            .req(user, Method::PATCH, url)
+            .json(&json!({ "body": "edited" }));
+        assert_eq!(send(edit).await.0, expected, "{url}");
+    }
+    assert_eq!(drive.delete(bob, &theirs).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(drive.delete(admin, &own).await.0, StatusCode::NO_CONTENT);
+
+    let (_, log) = drive.get(admin, "/api/activity").await;
+    let actions: Vec<&str> = log["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["action"].as_str())
+        .collect();
+    for action in ["comment", "edit_comment", "delete_comment"] {
+        assert!(actions.contains(&action), "{action} in {actions:?}");
+    }
+}
+
+#[tokio::test]
+async fn tags_and_comments_follow_their_item() {
+    let drive = Drive::new().await;
+    let admin = &drive.admin;
+    let id = new_tag(&drive, admin, "Keep").await;
+    assert_eq!(drive.put(admin, "Shared/a.txt", "x").await, StatusCode::OK);
+    tag(&drive, admin, id, "admindir/nested.txt").await;
+    comment(&drive, admin, "admindir/nested.txt", "note").await;
+    comment(&drive, admin, "admindir", "folder note").await;
+
+    // Rename and move carry a folder and what is below it.
+    assert_eq!(
+        drive.rename(admin, "admindir", "Shared/moved").await,
+        StatusCode::OK
+    );
+    assert_eq!(tagged(&drive, admin).await, ["Shared/moved/nested.txt"]);
+    assert_eq!(
+        comments(&drive, admin, "Shared/moved").await,
+        ["folder note"]
+    );
+
+    // Trash sets them aside: a new item at the same path starts clean.
+    let (status, _) = drive.delete(admin, "/api/fs/Shared/moved").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(tagged(&drive, admin).await, Vec::<String>::new());
+    std::fs::create_dir_all(drive.disk(".rustyfile_shared/moved")).unwrap();
+    std::fs::write(drive.disk(".rustyfile_shared/moved/nested.txt"), b"new").unwrap();
+    assert_eq!(tagged(&drive, admin).await, Vec::<String>::new());
+    assert_eq!(
+        comments(&drive, admin, "Shared/moved/nested.txt").await,
+        Vec::<String>::new()
+    );
+
+    // Restoring under another name brings them along.
+    let (_, trash) = drive.get(admin, "/api/trash").await;
+    let entry = trash["entries"][0]["id"].as_i64().unwrap();
+    let (status, restored) = drive
+        .post(
+            admin,
+            &format!("/api/trash/{entry}/restore?rename=true"),
+            json!({}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{restored}");
+    let restored = restored["path"].as_str().unwrap().to_string();
+    assert_ne!(restored, "Shared/moved");
+    let file = format!("{restored}/nested.txt");
+    assert_eq!(tagged(&drive, admin).await, std::slice::from_ref(&file));
+    assert_eq!(comments(&drive, admin, &file).await, ["note"]);
+
+    // A permanent delete drops them.
+    let url = format!("/api/fs/{restored}?permanent=true");
+    assert_eq!(drive.delete(admin, &url).await.0, StatusCode::OK);
+    let conn = drive.app.db.get().await.unwrap();
+    let left: i64 = conn
+        .interact(|conn| {
+            conn.query_row(
+                "SELECT (SELECT COUNT(*) FROM tagged) + (SELECT COUNT(*) FROM comments)",
+                [],
+                |row| row.get(0),
+            )
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+#[tokio::test]
+async fn a_rename_outside_the_server_keeps_tags_and_comments() {
+    let drive = Drive::new().await;
+    let admin = &drive.admin;
+    let id = new_tag(&drive, admin, "Keep").await;
+    tag(&drive, admin, id, "adminsecret.txt").await;
+    // Lets the watcher settle on the files the test started with.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    std::fs::rename(drive.disk("adminsecret.txt"), drive.disk("renamed.txt")).unwrap();
+    for _ in 0..50 {
+        if tagged(&drive, admin).await == ["renamed.txt"] {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the tag did not follow: {:?}", tagged(&drive, admin).await);
+}

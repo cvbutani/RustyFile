@@ -31,6 +31,14 @@ pub enum Action {
     CreateUser,
     UpdateUser,
     DeleteUser,
+    CreateTag,
+    UpdateTag,
+    DeleteTag,
+    Tag,
+    Untag,
+    Comment,
+    EditComment,
+    DeleteComment,
 }
 
 impl Action {
@@ -52,6 +60,14 @@ impl Action {
             Self::CreateUser => "create_user",
             Self::UpdateUser => "update_user",
             Self::DeleteUser => "delete_user",
+            Self::CreateTag => "create_tag",
+            Self::UpdateTag => "update_tag",
+            Self::DeleteTag => "delete_tag",
+            Self::Tag => "tag",
+            Self::Untag => "untag",
+            Self::Comment => "comment",
+            Self::EditComment => "edit_comment",
+            Self::DeleteComment => "delete_comment",
         }
     }
 }

@@ -262,6 +262,24 @@ pub async fn run_migrations(pool: &Pool) -> anyhow::Result<()> {
             )?;
         }
 
+        if current_version < 17 {
+            tracing::info!("Applying migration V17: tags");
+            conn.execute_batch(include_str!("../../migrations/V17__tags.sql"))?;
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES ('schema_version', 17)",
+                [],
+            )?;
+        }
+
+        if current_version < 18 {
+            tracing::info!("Applying migration V18: comments");
+            conn.execute_batch(include_str!("../../migrations/V18__comments.sql"))?;
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES ('schema_version', 18)",
+                [],
+            )?;
+        }
+
         Ok::<_, rusqlite::Error>(())
     })
     .await

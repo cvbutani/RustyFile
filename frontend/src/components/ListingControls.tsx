@@ -1,6 +1,7 @@
 import { List, ViewGrid, SortDown, SortUp } from 'iconoir-react'
 import { SORT_FIELDS, type SortField, type SortState, type ViewMode } from '../lib/listing'
 import { iconButton, ledgerLabel } from '../lib/ui'
+import TagSelect from './tags/TagSelect'
 
 const SORT_LABELS: Record<SortField, string> = {
   name: 'Name',
@@ -19,9 +20,18 @@ interface ListingControlsProps {
   onSortChange: (sort: SortState) => void
   view: ViewMode
   onViewChange: (view: ViewMode) => void
+  tagFilter: number | null
+  onTagFilterChange: (tagId: number | null) => void
 }
 
-export default function ListingControls({ sort, onSortChange, view, onViewChange }: ListingControlsProps) {
+export default function ListingControls({
+  sort,
+  onSortChange,
+  view,
+  onViewChange,
+  tagFilter,
+  onTagFilterChange,
+}: ListingControlsProps) {
   const ascending = sort.order === 'asc'
   const OrderIcon = ascending ? SortUp : SortDown
   const orderLabel = ascending ? 'Ascending, switch to descending' : 'Descending, switch to ascending'
@@ -51,6 +61,11 @@ export default function ListingControls({ sort, onSortChange, view, onViewChange
       >
         <OrderIcon width={18} height={18} strokeWidth={1.8} />
       </button>
+      <TagSelect
+        value={tagFilter}
+        onChange={onTagFilterChange}
+        className="h-10 min-w-0 px-2 rounded-[10px] bg-surface border border-rule text-ink text-[14px] focus:outline-none focus:border-accent focus:ring-[3px] focus:ring-accent-tint"
+      />
       <div role="group" aria-label="View" className="ml-auto flex">
         {VIEWS.map(({ mode, label, icon: Icon }) => (
           <button

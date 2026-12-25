@@ -43,6 +43,7 @@ Most self-hosted file browsers are written in Go or PHP. RustyFile takes a diffe
 - **Version history** -- the previous content of every overwritten file is snapshotted, downloadable and restorable
 - **Multiple users** -- a private folder for each user and one shared folder, optional quotas ([details](#users))
 - **Activity log** -- who did what, when and through which client (`/api/activity`)
+- **Tags and comments** -- colored tags to filter listings and search by, and comments on files and folders ([details](#tags-and-comments))
 - **Favorites + Recent** -- server-side starred paths and a recent-files feed
 - **Two-factor authentication** -- TOTP with one-time recovery codes, plus password change
 - **Conditional writes** -- `If-Match` / `If-None-Match` with ETags prevent silent overwrites from multiple devices
@@ -212,6 +213,13 @@ CLI flags  >  Environment variables (RUSTYFILE_*)  >  config.toml  >  Defaults
 
 See [`config.toml.example`](config.toml.example) for a full example.
 
+## Tags and Comments
+
+- The list of tags is shared: every user sees every tag name. Anyone may create a tag and put it on something they can access. Only its creator or an admin renames, recolors or deletes it.
+- Whoever can access a file or folder reads and adds its comments. The author edits and deletes their own; an admin can delete any they can see.
+- Both follow rename, move, trash and restore, including a move into `Shared`, where everyone can then read them. Copies start without them.
+- They are keyed by path. A change made directly on disk is followed only when the server sees it as a rename.
+
 ## API Reference
 
 The authoritative contract is the OpenAPI document served at `GET /api/openapi.json` (authenticated). A snapshot is committed at `tests/fixtures/openapi.json`.
@@ -278,11 +286,17 @@ Conditional writes: send `If-Match: <etag>` to overwrite only the version you la
 | `PUT` | `/api/favorites/{path}` | Star a path |
 | `DELETE` | `/api/favorites/{path}` | Unstar a path |
 | `GET` | `/api/recent` | Recently changed existing paths |
+| `GET`, `POST` | `/api/tags` | List tags, or create one (`{ name, color }`) |
+| `PATCH`, `DELETE` | `/api/tags/{id}` | Rename or recolor, or delete a tag |
+| `GET` | `/api/tags/assignments` | Every tagged item you can access |
+| `PUT`, `DELETE` | `/api/tags/{id}/files/{path}` | Tag or untag an item |
+| `GET`, `POST` | `/api/comments/files/{path}` | Read or add comments (`{ body }`) |
+| `PATCH`, `DELETE` | `/api/comments/{id}` | Edit or delete a comment |
 | `GET` | `/api/system/stats` | Storage usage (root, trash, versions, thumbnails, DB) and disk space |
 | `GET` | `/api/system/disk` | Total and free bytes of the disk holding the served root |
 | `GET` | `/api/openapi.json` | OpenAPI document |
 
-Search supports these query parameters: `q` (query), `scope` (names/content/both), `type` (file/dir/image/video/audio/document), `min_size`, `max_size`, `after`, `before`, `path` (scope to directory), `limit` (default 50), `offset`.
+Search supports these query parameters: `q` (query), `scope` (names/content/both), `type` (file/dir/image/video/audio/document), `min_size`, `max_size`, `after`, `before`, `path` (scope to directory), `tag` (tag id), `limit` (default 50), `offset`.
 
 #### TUS Resumable Uploads
 

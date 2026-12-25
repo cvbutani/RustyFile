@@ -33,6 +33,12 @@ const EXPECTED_ROUTES: &[(&str, &[&str])] = &[
     ("/api/ops/delete", &["post"]),
     ("/api/trash", &["get", "delete"]),
     ("/api/trash/restore", &["post"]),
+    ("/api/tags", &["get", "post"]),
+    ("/api/tags/{id}", &["patch", "delete"]),
+    ("/api/tags/assignments", &["get"]),
+    ("/api/tags/{id}/files/{path}", &["put", "delete"]),
+    ("/api/comments/files/{path}", &["get", "post"]),
+    ("/api/comments/{id}", &["patch", "delete"]),
 ];
 
 #[test]

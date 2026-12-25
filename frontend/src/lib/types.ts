@@ -69,6 +69,8 @@ export interface SearchParams {
   after?: string
   before?: string
   path?: string
+  /** Only items carrying this tag. */
+  tag?: number
   limit?: number
   offset?: number
 }

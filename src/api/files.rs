@@ -9,6 +9,7 @@ use crate::api::middleware::auth::{require_auth, require_fresh_principal, Princi
 use crate::error::AppError;
 use crate::services::access::{self, Caller};
 use crate::services::activity::{self, Action};
+use crate::services::annotations;
 use crate::services::change_log::{self, ChangeKind};
 use crate::services::file_ops;
 use crate::services::search_index::SearchIndex;
@@ -645,6 +646,9 @@ pub(crate) async fn remove_path(
         {
             tracing::warn!(path = %rel_path, "Failed to purge versions after permanent delete: {e}");
         }
+        if let Err(e) = annotations::remove(&state.db, &rel_path).await {
+            tracing::warn!(path = %rel_path, "Failed to drop tags and comments: {e}");
+        }
         format!("Deleted: {user_path}")
     } else {
         crate::services::trash::move_to_trash(
@@ -789,6 +793,15 @@ pub(crate) async fn rename_path(
             Vec::new()
         });
 
+    // Nothing is at the destination, so what is keyed there is left over from
+    // a change made outside the server. Dropped before the rename, so that the
+    // watcher cannot have moved anything there yet.
+    if old_rel != new_rel && tokio::fs::symlink_metadata(&to).await.is_err() {
+        if let Err(e) = annotations::remove(&state.db, &new_rel).await {
+            tracing::warn!(to = %new_rel, "Failed to drop stale tags and comments: {e}");
+        }
+    }
+
     file_ops::rename(&from, &to, overwrite).await?;
 
     // The rename has happened, so a metadata failure is logged, not returned.
@@ -797,6 +810,9 @@ pub(crate) async fn rename_path(
             crate::api::favorites::move_favorites(&state.db, favorites, &old_rel, &new_rel).await
         {
             tracing::warn!(from = %old_rel, to = %new_rel, "Failed to move favorites: {e}");
+        }
+        if let Err(e) = annotations::rename(&state.db, &old_rel, &new_rel).await {
+            tracing::warn!(from = %old_rel, to = %new_rel, "Failed to move tags and comments: {e}");
         }
         // History made in the private folder stays there: sharing a file shares
         // what it holds now, not what it held before.

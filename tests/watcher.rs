@@ -31,6 +31,7 @@ fn query(q: &str, scope: SearchScope) -> SearchQuery {
         after: None,
         before: None,
         path: None,
+        tag: None,
         limit: 200,
         offset: 0,
     }

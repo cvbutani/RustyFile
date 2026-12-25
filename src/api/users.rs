@@ -18,6 +18,7 @@ use crate::db::{self, trash_repo};
 use crate::error::AppError;
 use crate::services::access::Caller;
 use crate::services::activity::{self, Action};
+use crate::services::annotations;
 use crate::services::search_index::SearchIndex;
 use crate::services::{trash, versions};
 use crate::state::AppState;
@@ -328,6 +329,7 @@ async fn delete_files(state: &AppState, home: &str) -> Result<(), AppError> {
         _ => {}
     }
     versions::purge_path_versions(&state.db, &state.config.data_dir, home, None).await?;
+    annotations::remove(&state.db, home).await?;
 
     let (low, high) = (prefix, format!("{home}0"));
     db::interact(&state.db, move |conn| {

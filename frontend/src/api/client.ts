@@ -111,6 +111,7 @@ export const api = {
     if (params.after) qs.set('after', params.after)
     if (params.before) qs.set('before', params.before)
     if (params.path) qs.set('path', params.path)
+    if (params.tag !== undefined) qs.set('tag', String(params.tag))
     if (params.limit !== undefined) qs.set('limit', String(params.limit))
     if (params.offset !== undefined) qs.set('offset', String(params.offset))
     return request<SearchResponse>('GET', `/api/fs/search?${qs.toString()}`, undefined, false, signal)

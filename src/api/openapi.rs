@@ -16,8 +16,8 @@ use utoipa::{Modify, OpenApi};
 
 use crate::api::middleware::auth::require_auth;
 use crate::api::{
-    activity, archive, auth, changes, download, events, favorites, files, health, hls, media, ops,
-    search, setup, system, thumbs, tokens, trash, tus, users, versions,
+    activity, archive, auth, changes, comments, download, events, favorites, files, health, hls,
+    media, ops, search, setup, system, tags, thumbs, tokens, trash, tus, users, versions,
 };
 use crate::services::file_ops;
 use crate::services::search_index::{FileType, SearchHit, SearchResults, SearchScope};
@@ -117,6 +117,17 @@ impl Modify for SecurityAddon {
         archive::download_get,
         archive::extract,
         events::stream_events,
+        tags::list_tags,
+        tags::create_tag,
+        tags::update_tag,
+        tags::delete_tag,
+        tags::list_tagged,
+        tags::tag_item,
+        tags::untag_item,
+        comments::list_comments,
+        comments::add_comment,
+        comments::edit_comment,
+        comments::delete_comment,
         openapi_json,
     ),
     components(schemas(
@@ -183,6 +194,15 @@ impl Modify for SecurityAddon {
         versions::VersionListResponse,
         versions::RestoreVersionResponse,
         crate::db::version_repo::VersionEntry,
+        tags::Tag,
+        tags::TagListResponse,
+        tags::TaggedItem,
+        tags::TaggedResponse,
+        tags::CreateTagRequest,
+        tags::UpdateTagRequest,
+        comments::Comment,
+        comments::CommentListResponse,
+        comments::CommentRequest,
     )),
     modifiers(&SecurityAddon),
     tags(
@@ -192,6 +212,8 @@ impl Modify for SecurityAddon {
         (name = "tokens", description = "Personal API tokens for mobile clients"),
         (name = "users", description = "User administration"),
         (name = "activity", description = "Who did what"),
+        (name = "tags", description = "Labels on files and folders"),
+        (name = "comments", description = "Comments on files and folders"),
         (name = "files", description = "File browsing, editing and search"),
         (name = "uploads", description = "TUS 1.0.0 resumable uploads"),
         (name = "media", description = "Thumbnails and HLS video streaming"),

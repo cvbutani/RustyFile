@@ -379,6 +379,7 @@ async fn rename_prefix_moves_children_in_index() {
                 after: None,
                 before: None,
                 path: None,
+                tag: None,
                 limit: 50,
                 offset: 0,
             },

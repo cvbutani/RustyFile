@@ -243,6 +243,13 @@ pub(crate) async fn delete(pool: &Pool, user_id: i64) -> Result<(), AppError> {
             "DELETE FROM uploads WHERE created_by = ?1",
             rusqlite::params![user_id],
         )?;
+        // Comments and tags outlive their author, whose id must not carry over.
+        for (table, column) in [("comments", "user_id"), ("tags", "created_by")] {
+            tx.execute(
+                &format!("UPDATE {table} SET {column} = 0 WHERE {column} = ?1"),
+                rusqlite::params![user_id],
+            )?;
+        }
         tx.execute(
             "DELETE FROM users WHERE id = ?1",
             rusqlite::params![user_id],

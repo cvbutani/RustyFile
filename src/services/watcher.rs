@@ -4,12 +4,13 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
-use notify::event::{EventKind, ModifyKind};
+use notify::event::{EventKind, ModifyKind, RenameMode};
 use notify::{RecommendedWatcher, RecursiveMode};
 use notify_debouncer_full::{new_debouncer_opt, DebouncedEvent, RecommendedCache};
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
+use crate::services::annotations;
 use crate::services::change_log::{self, ChangeKind};
 use crate::services::search_index::{is_reserved, SearchIndex, SearchIndexer};
 use crate::state::AppState;
@@ -122,7 +123,30 @@ pub fn spawn(state: &AppState, shutdown: CancellationToken) {
                     // Paths touched in this batch, for the change journal.
                     let mut changed_paths: HashSet<String> = HashSet::new();
                     let mut index_paths: BTreeMap<PathBuf, bool> = BTreeMap::new();
+                    // Renames seen as such, so that tags and comments follow
+                    // items moved outside the server.
+                    let mut renames: Vec<(String, String)> = Vec::new();
                     for event in events {
+                        if let (
+                            EventKind::Modify(ModifyKind::Name(RenameMode::Both)),
+                            [from, to],
+                        ) = (event.kind, event.paths.as_slice())
+                        {
+                            // A file swapped out and replaced under the same
+                            // name keeps what it carries.
+                            if let (Ok(old), Ok(new)) = (
+                                from.strip_prefix(&*watch_root),
+                                to.strip_prefix(&*watch_root),
+                            ) {
+                                if !is_reserved(old)
+                                    && !is_reserved(new)
+                                    && !from.exists()
+                                    && to.exists()
+                                {
+                                    renames.push((event_path(old), event_path(new)));
+                                }
+                            }
+                        }
                         // The backend dropped events; only a full walk helps.
                         rescan |= event.need_rescan();
                         let arrived = matches!(
@@ -148,6 +172,11 @@ pub fn spawn(state: &AppState, shutdown: CancellationToken) {
                                     *index_paths.entry(path.clone()).or_default() |= arrived;
                                 }
                             }
+                        }
+                    }
+                    for (old, new) in renames {
+                        if let Err(e) = annotations::rename(&change_db, &old, &new).await {
+                            tracing::warn!(from = %old, to = %new, "Failed to move tags and comments: {e}");
                         }
                     }
                     for dir in changed_dirs {

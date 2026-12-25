@@ -15,7 +15,7 @@ use crate::db;
 use crate::db::trash_repo::{self, TrashEntry};
 use crate::db::version_repo;
 use crate::error::AppError;
-use crate::services::{file_ops, versions};
+use crate::services::{annotations, file_ops, versions};
 
 const CLEANUP_INTERVAL_SECS: u64 = 24 * 60 * 60;
 /// Longest a trashing may take to reach the change journal.
@@ -70,7 +70,12 @@ pub async fn move_to_trash(
     move_path(resolved, &destination).await?;
 
     match trash_repo::insert(pool, rel_path, &trashed_name, is_dir, size_bytes).await {
-        Ok(entry) => Ok(entry),
+        Ok(entry) => {
+            if let Err(e) = annotations::trash(pool, rel_path, entry.id).await {
+                tracing::warn!(path = %rel_path, "Failed to set aside tags and comments: {e}");
+            }
+            Ok(entry)
+        }
         Err(e) => {
             // Never lose the payload because the metadata write failed.
             let _ = move_path(&destination, resolved).await;
@@ -96,6 +101,7 @@ pub async fn restore(
     let source = trash_dir(data_dir).join(&entry.trashed_name);
     if tokio::fs::symlink_metadata(&source).await.is_err() {
         // Dangling row: payload was removed behind our back.
+        annotations::purge(pool, id).await?;
         trash_repo::delete(pool, id).await?;
         return Err(AppError::NotFound("Trashed item is missing on disk".into()));
     }
@@ -138,6 +144,9 @@ pub async fn restore(
         if let Err(e) = follow_renamed_restore(pool, canonical_root, &entry, &restored).await {
             tracing::warn!(to = %restored, "Failed to move versions of restored item: {e}");
         }
+    }
+    if let Err(e) = annotations::restore(pool, id, &entry.original_path, &restored).await {
+        tracing::warn!(to = %restored, "Failed to restore tags and comments: {e}");
     }
     trash_repo::delete(pool, id).await?;
 
@@ -258,6 +267,7 @@ pub async fn purge(
     if let Err(e) = purge_dead_versions(pool, data_dir, canonical_root, &entry).await {
         tracing::warn!("Failed to purge file versions for trashed path: {e}");
     }
+    annotations::purge(pool, id).await?;
     trash_repo::delete(pool, id).await?;
     Ok(())
 }
@@ -308,6 +318,7 @@ pub async fn purge_expired(
         if let Err(e) = purge_dead_versions(pool, data_dir, canonical_root, &entry).await {
             tracing::warn!("Failed to purge file versions for expired trashed path: {e}");
         }
+        annotations::purge(pool, entry.id).await?;
         trash_repo::delete(pool, entry.id).await?;
         purged += 1;
     }

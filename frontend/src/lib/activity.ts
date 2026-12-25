@@ -33,6 +33,14 @@ const VERBS: Record<string, string> = {
   create_user: 'created the user',
   update_user: 'changed the user',
   delete_user: 'deleted the user',
+  create_tag: 'created a tag',
+  update_tag: 'changed a tag',
+  delete_tag: 'deleted a tag',
+  tag: 'tagged',
+  untag: 'removed a tag from',
+  comment: 'commented on',
+  edit_comment: 'edited a comment on',
+  delete_comment: 'deleted a comment on',
 }
 
 const CLIENTS: Record<string, string> = {
@@ -45,7 +53,8 @@ const CLIENTS: Record<string, string> = {
 /** What happened, as the end of the sentence "<user> …". */
 export function describeActivity(entry: ActivityEntry): string {
   const verb = VERBS[entry.action] ?? entry.action
-  if (entry.action === 'sign_in') return verb
+  // These name no file.
+  if (['sign_in', 'create_tag', 'update_tag', 'delete_tag'].includes(entry.action)) return verb
   const source = entry.path ?? 'something private'
   if (entry.action === 'copy' || entry.action === 'move' || entry.action === 'extract') {
     return `${verb} ${source} to ${entry.dest_path ?? 'a private folder'}`

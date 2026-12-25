@@ -4,6 +4,7 @@ import { Upload, Folder, FolderPlus, Refresh, Xmark, Check, NavArrowLeft, NavArr
 import { encodeFsPath } from '../../lib/paths'
 import type { SearchParams, SearchScope } from '../../lib/types'
 import Breadcrumbs from '../Breadcrumbs'
+import TagSelect from '../tags/TagSelect'
 import { field, iconButton, primaryButton } from '../../lib/ui'
 import type { BrowserSearch } from './useBrowserSearch'
 
@@ -90,6 +91,11 @@ export default function Toolbar({ currentPath, search, onRefresh, onUpload, onUp
               <option value="audio">Audio</option>
               <option value="document">Docs</option>
             </select>
+            <TagSelect
+              value={search.tag}
+              onChange={search.changeTag}
+              className={`${field} !h-10 !w-auto !px-2 text-[13px] min-w-0 max-w-32`}
+            />
             <button onClick={search.close} className={iconButton} title="Close search" aria-label="Close search">
               <Xmark width={18} height={18} strokeWidth={1.8} />
             </button>

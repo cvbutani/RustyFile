@@ -15,6 +15,8 @@ interface BrowserListingProps {
   selected: Set<string>
   onToggleSelect: (path: string) => void
   onExtract: (path: string) => void
+  tagFilter: number | null
+  onTagFilterChange: (tagId: number | null) => void
 }
 
 /** Search results while a search is active, otherwise the folder listing. */
@@ -26,6 +28,8 @@ export default function BrowserListing({
   selected,
   onToggleSelect,
   onExtract,
+  tagFilter,
+  onTagFilterChange,
 }: BrowserListingProps) {
   if (!search.isActive) {
     return (
@@ -36,6 +40,8 @@ export default function BrowserListing({
         selected={selected}
         onToggleSelect={onToggleSelect}
         onExtract={onExtract}
+        tagFilter={tagFilter}
+        onTagFilterChange={onTagFilterChange}
       />
     )
   }

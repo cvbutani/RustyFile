@@ -1938,6 +1938,42 @@
         }
       }
     },
+    "/api/system/disk": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Disk space only. Unlike `/stats` it walks no files, so it is cheap enough\nto call on every page load.",
+        "operationId": "disk_space",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiskSpace"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/system/stats": {
       "get": {
         "tags": [
@@ -3035,6 +3071,29 @@
           }
         }
       },
+      "DiskSpace": {
+        "type": "object",
+        "description": "Space on the filesystem holding the served root. Both fields are omitted\nwhen that filesystem cannot report them.",
+        "properties": {
+          "disk_free_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Space still available to the server.",
+            "minimum": 0
+          },
+          "disk_total_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
       "DownloadBody": {
         "type": "object",
         "required": [
@@ -3447,66 +3506,73 @@
         }
       },
       "SystemStats": {
-        "type": "object",
-        "required": [
-          "files",
-          "directories",
-          "total_bytes",
-          "trash_entries",
-          "trash_bytes",
-          "version_entries",
-          "versions_bytes",
-          "thumbnails_bytes",
-          "db_bytes"
-        ],
-        "properties": {
-          "db_bytes": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/DiskSpace"
           },
-          "directories": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0
-          },
-          "files": {
-            "type": "integer",
-            "format": "int64",
-            "description": "Files under the served root.",
-            "minimum": 0
-          },
-          "thumbnails_bytes": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0
-          },
-          "total_bytes": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0
-          },
-          "trash_bytes": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0
-          },
-          "trash_entries": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0
-          },
-          "version_entries": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0
-          },
-          "versions_bytes": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0
+          {
+            "type": "object",
+            "required": [
+              "files",
+              "directories",
+              "total_bytes",
+              "trash_entries",
+              "trash_bytes",
+              "version_entries",
+              "versions_bytes",
+              "thumbnails_bytes",
+              "db_bytes"
+            ],
+            "properties": {
+              "db_bytes": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "directories": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "files": {
+                "type": "integer",
+                "format": "int64",
+                "description": "Files under the served root.",
+                "minimum": 0
+              },
+              "thumbnails_bytes": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "total_bytes": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "trash_bytes": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "trash_entries": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "version_entries": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "versions_bytes": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              }
+            }
           }
-        }
+        ]
       },
       "TokenListResponse": {
         "type": "object",

@@ -1,11 +1,19 @@
 import { Link, Outlet } from 'react-router'
+import { useTusUpload } from '../hooks/useTusUpload'
+import UploadManager from './UploadManager'
 import Sidebar from './Sidebar'
 import BottomNav from './BottomNav'
 import Brand from './Brand'
 import { Clock, Settings, Star } from 'iconoir-react'
 import { iconButton } from '../lib/ui'
 
+/** The folder view, if on screen, listens to re-fetch. */
+const announceUploads = () => window.dispatchEvent(new Event('rustyfile:uploads-done'))
+
 export default function Layout() {
+  // Held here so that uploads, and their questions, outlive page changes.
+  const uploads = useTusUpload({ onAllComplete: announceUploads })
+
   return (
     <div className="flex h-screen overflow-hidden">
       {/* Desktop sidebar */}
@@ -31,8 +39,18 @@ export default function Layout() {
           </div>
         </header>
 
+        <UploadManager
+          items={uploads.items}
+          preparing={uploads.preparing}
+          problem={uploads.problem}
+          onPause={uploads.pauseUpload}
+          onResume={uploads.resumeUpload}
+          onResolve={uploads.resolveConflict}
+          onClear={uploads.clearCompleted}
+        />
+
         {/* Routed content */}
-        <Outlet />
+        <Outlet context={uploads.addTree} />
       </main>
 
       {/* Mobile bottom nav */}

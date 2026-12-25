@@ -131,20 +131,39 @@ export async function createFolders(
   return failed
 }
 
+/** Whether `folder` is one of `roots` or inside one. */
+export function isUnder(folder: string, roots: string[]): boolean {
+  return roots.some((root) => folder === root || folder.startsWith(`${root}/`))
+}
+
+/**
+ * The conflict to ask about: the one that has waited longest. A later one never
+ * takes its place, so the open question cannot change under the pointer.
+ */
+export function nextConflict<T extends { status: string; askedAt?: number }>(items: T[]): T | undefined {
+  let next: T | undefined
+  for (const item of items) {
+    if (item.status === 'conflict' && (!next || item.askedAt! < next.askedAt!)) next = item
+  }
+  return next
+}
+
 /**
  * What to do with an upload refused because the name is taken. `policy` is the
- * answer given for the whole batch, `sent` the mode that was refused.
+ * answer given for the whole batch, `sent` the mode that was refused. A folder
+ * cannot be replaced.
  */
 export function conflictAction(
   policy: Conflict | null,
   sent: Conflict,
+  folderTaken = false,
 ): 'ask' | 'skip' | 'retry' | 'error' {
   if (sent !== 'fail') return 'error'
-  if (policy === null) return 'ask'
+  if (policy === null || (policy === 'replace' && folderTaken)) return 'ask'
   return policy === 'fail' ? 'skip' : 'retry'
 }
 
-const ATTENTION = ['conflict', 'error', 'uploading', 'paused', 'queued', 'skipped', 'complete']
+const ATTENTION = ['conflict', 'uploading', 'paused', 'error', 'queued', 'skipped', 'complete']
 
 /** The rows worth rendering out of a list that may hold thousands. */
 export function visibleUploads<T extends { status: string }>(items: T[], limit: number): T[] {

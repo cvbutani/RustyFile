@@ -1,18 +1,18 @@
 import { useState, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
-import { useLocation } from 'react-router'
+import { useLocation, useOutletContext } from 'react-router'
 import { Xmark } from 'iconoir-react'
 import { api } from '../api/client'
 import { downloadSelectionAsZip } from '../lib/archive'
 import { bulkDeletePaths } from '../lib/bulkDelete'
 import { useFiles } from '../hooks/useFiles'
-import { useTusUpload } from '../hooks/useTusUpload'
+import type { AddTree } from '../hooks/useTusUpload'
 import { useDragDrop } from '../hooks/useDragDrop'
+import type { UploadTree } from '../lib/uploadTree'
 import { useOpenEntry } from '../hooks/useOpenEntry'
 import { extractFsPath } from '../lib/paths'
 import { resolveSelection, type ActionContext } from '../lib/fileActions'
 import DropZone from '../components/DropZone'
 import UploadFAB from '../components/UploadFAB'
-import UploadManager from '../components/UploadManager'
 import FileActionsProvider from '../components/actions/FileActionsProvider'
 import BrowserListing from '../components/browser/BrowserListing'
 import SelectionBar from '../components/browser/SelectionBar'
@@ -27,9 +27,19 @@ export default function BrowserPage() {
 
   const files = useFiles(currentPath)
   const { listing, refresh, loadAll, deleteItem, createDir } = files
-  const uploads = useTusUpload({ currentPath, onAllComplete: refresh })
+  const addTree = useOutletContext<AddTree>()
+  const upload = useCallback(
+    (tree: UploadTree | Promise<UploadTree>) => void addTree(tree, currentPath),
+    [addTree, currentPath],
+  )
   const { isDragging, dragHandlers, uploadFromPicker, uploadFolderFromPicker } =
-    useDragDrop(uploads.addTree)
+    useDragDrop(upload)
+
+  useEffect(() => {
+    const reload = () => void refresh(undefined, true)
+    window.addEventListener('rustyfile:uploads-done', reload)
+    return () => window.removeEventListener('rustyfile:uploads-done', reload)
+  }, [refresh])
 
   // Action error state (surfaced in UI instead of console.error)
   const [actionError, setActionError] = useState<string | null>(null)
@@ -173,17 +183,6 @@ export default function BrowserPage() {
       <div className="relative flex-1 flex flex-col overflow-hidden" {...dragHandlers}>
         {/* Drop zone overlay */}
         <DropZone visible={isDragging} targetPath={currentPath} />
-
-        {/* Upload manager */}
-        <UploadManager
-          items={uploads.items}
-          preparing={uploads.preparing}
-          problem={uploads.problem}
-          onPause={uploads.pauseUpload}
-          onResume={uploads.resumeUpload}
-          onResolve={uploads.resolveConflict}
-          onClear={uploads.clearCompleted}
-        />
 
         {/* Action error banner */}
         {actionError && (

@@ -9,7 +9,13 @@ import {
   uploadOptions,
   type Conflict,
 } from '../lib/upload'
-import { conflictAction, createFolders, joinPath, type UploadTree } from '../lib/uploadTree'
+import {
+  conflictAction,
+  createFolders,
+  isUnder,
+  joinPath,
+  type UploadTree,
+} from '../lib/uploadTree'
 
 export interface UploadItem {
   id: string
@@ -23,6 +29,10 @@ export interface UploadItem {
   folder: string
   /** Other files were added with it, so one answer can cover their conflicts. */
   inBatch: boolean
+  /** Order in which conflicts came up. */
+  askedAt?: number
+  /** The taken name is a folder, which cannot be replaced. */
+  takenByFolder?: boolean
 }
 
 /** Files added together. `policy` is the "apply to all" answer. */
@@ -56,20 +66,30 @@ async function createFolder(path: string): Promise<void> {
   }
 }
 
+async function isFolder(path: string): Promise<boolean> {
+  try {
+    const info = await api.get<{ items?: unknown }>(`/api/fs/${encodeFsPath(path)}?limit=1`)
+    return !!info.items
+  } catch {
+    return false
+  }
+}
+
+export type AddTree = (source: UploadTree | Promise<UploadTree>, target: string) => Promise<void>
+
 interface UseTusUploadOptions {
-  currentPath: string
   maxConcurrent?: number
   onAllComplete: () => void
 }
 
 export function useTusUpload({
-  currentPath,
   maxConcurrent = 3,
   onAllComplete,
 }: UseTusUploadOptions) {
   const [items, setItems] = useState<UploadItem[]>([])
   const internalRef = useRef<Map<string, InternalItem>>(new Map())
   const activeCountRef = useRef(0)
+  const askedRef = useRef(0)
   const queueRef = useRef<string[]>([])
   const syncTimerRef = useRef<number | null>(null)
   /** Drops and picks still being read, or whose folders are still being made. */
@@ -77,19 +97,19 @@ export function useTusUpload({
   const [preparing, setPreparing] = useState(0)
   const [problem, setProblem] = useState<string | null>(null)
 
-  // Store currentPath and onAllComplete in refs so callbacks always see latest values
-  const currentPathRef = useRef(currentPath)
+  // Store onAllComplete in a ref so callbacks always see the latest value
   const onAllCompleteRef = useRef(onAllComplete)
   const maxConcurrentRef = useRef(maxConcurrent)
   useEffect(() => {
-    currentPathRef.current = currentPath
     onAllCompleteRef.current = onAllComplete
     maxConcurrentRef.current = maxConcurrent
-  }, [currentPath, onAllComplete, maxConcurrent])
+  }, [onAllComplete, maxConcurrent])
 
   const toPublic = (item: InternalItem): UploadItem => ({
     folder: item.folder,
     inBatch: item.inBatch,
+    askedAt: item.askedAt,
+    takenByFolder: item.takenByFolder,
     id: item.id,
     name: item.name,
     size: item.size,
@@ -130,6 +150,22 @@ export function useTusUpload({
     item.error = undefined
     queueRef.current.push(item.id)
   }, [])
+
+  /** Answers a refused name from the batch's policy, or asks. */
+  const settleConflict = useCallback(
+    (item: InternalItem, folderTaken: boolean) => {
+      const policy = item.batch.policy
+      item.takenByFolder = folderTaken
+      const action = conflictAction(policy, item.conflict ?? 'replace', folderTaken)
+      if (action === 'retry') retryAs(item, policy!)
+      else if (action === 'skip') item.status = 'skipped'
+      else if (action === 'ask') {
+        item.status = 'conflict'
+        item.askedAt = ++askedRef.current
+      } else item.status = 'error'
+    },
+    [retryAs],
+  )
 
   const startUpload = useCallback(
     (id: string) => {
@@ -172,16 +208,18 @@ export function useTusUpload({
           if (!current) return
           current.speed = 0
           activeCountRef.current--
-          const action =
-            'originalResponse' in err && isNameConflict(err)
-              ? conflictAction(current.batch.policy, current.conflict ?? 'replace')
-              : 'error'
-          if (action === 'ask') current.status = 'conflict'
-          else if (action === 'skip') current.status = 'skipped'
-          else if (action === 'retry') retryAs(current, current.batch.policy!)
-          else {
+          current.error = err.message || 'Upload failed'
+          if ('originalResponse' in err && isNameConflict(err) && current.conflict === 'fail') {
+            // Holds no slot and is not in the queue while the name is looked up.
+            current.status = 'queued'
+            void isFolder(joinPath(current.folder, current.file.name)).then((folderTaken) => {
+              settleConflict(current, folderTaken)
+              syncState()
+              processQueueRef.current()
+              checkAllComplete()
+            })
+          } else {
             current.status = 'error'
-            current.error = err.message || 'Upload failed'
           }
           syncState()
           processQueueRef.current()
@@ -191,7 +229,7 @@ export function useTusUpload({
 
       item.tusUpload = startOrResume(item.tusUpload, createUpload)
     },
-    [syncState, checkAllComplete, retryAs],
+    [syncState, checkAllComplete, settleConflict],
   )
 
   // Keep startUpload ref current for processQueue
@@ -214,27 +252,30 @@ export function useTusUpload({
   }, [processQueue])
 
   const addFiles = useCallback(
-    (tree: UploadTree, target: string) => {
+    (tree: UploadTree, target: string, failedFolders: string[]) => {
       const map = internalRef.current
       const batch: Batch = { policy: null }
       for (const { file, dir } of tree.files) {
         const id = `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
+        const folder = joinPath(target, dir)
+        const blocked = isUnder(folder, failedFolders)
         map.set(id, {
           id,
           name: joinPath(dir, file.name),
           size: file.size,
           progress: 0,
           speed: 0,
-          status: 'queued',
+          status: blocked ? 'error' : 'queued',
+          error: blocked ? 'Its folder could not be created' : undefined,
           file,
-          folder: joinPath(target, dir),
+          folder,
           inBatch: tree.files.length > 1,
           batch,
           tusUpload: null,
           startedAt: 0,
           bytesAtStart: null,
         })
-        queueRef.current.push(id)
+        if (!blocked) queueRef.current.push(id)
       }
       syncState()
       processQueue()
@@ -243,12 +284,10 @@ export function useTusUpload({
   )
 
   /**
-   * Uploads a drop or a pick into the folder open now, however long reading it
-   * takes. Folders are made first, which also keeps the empty ones.
+   * Uploads a drop or a pick into `target`, the folder open when it was made. Folders are made first, which also keeps the empty ones.
    */
-  const addTree = useCallback(
-    async (source: UploadTree | Promise<UploadTree>) => {
-      const target = currentPathRef.current
+  const addTree = useCallback<AddTree>(
+    async (source: UploadTree | Promise<UploadTree>, target: string) => {
       setPreparing(++preparingRef.current)
       const problems: string[] = []
       try {
@@ -263,7 +302,7 @@ export function useTusUpload({
         if (failed.length > 0) {
           problems.push(`${failed.length} folder(s) could not be created, first: /${failed[0]}`)
         }
-        addFiles(tree, target)
+        addFiles(tree, target, failed)
       } catch (err) {
         problems.push(err instanceof Error ? err.message : 'Upload failed')
       } finally {
@@ -286,6 +325,8 @@ export function useTusUpload({
           )
         : [item]
       for (const each of answered) {
+        // Stays open, to be asked again without "Replace".
+        if (choice === 'replace' && each.takenByFolder) continue
         if (choice === 'fail') each.status = 'skipped'
         else retryAs(each, choice)
       }

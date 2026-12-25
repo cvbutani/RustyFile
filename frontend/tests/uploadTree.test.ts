@@ -5,7 +5,9 @@ import {
   createFolders,
   droppedTree,
   folderLevels,
+  isUnder,
   joinPath,
+  nextConflict,
   treeFromFiles,
   visibleUploads,
 } from '../src/lib/uploadTree.ts'
@@ -133,9 +135,30 @@ test('what a name conflict does', () => {
 })
 
 test('a long list shows what needs attention first', () => {
-  const items = ['complete', 'queued', 'uploading', 'error', 'conflict'].map((status) => ({ status }))
+  const items = ['complete', 'queued', 'error', 'paused', 'uploading', 'conflict'].map((status) => ({ status }))
   assert.deepEqual(
-    visibleUploads(items as never, 3).map((i) => i.status),
-    ['conflict', 'error', 'uploading'],
+    visibleUploads(items as never, 4).map((i) => i.status),
+    ['conflict', 'uploading', 'paused', 'error'],
   )
+})
+
+test('the conflict asked about does not change when an earlier file conflicts later', () => {
+  const first = { id: 'later-in-list', status: 'conflict', askedAt: 1 }
+  const second = { id: 'earlier-in-list', status: 'conflict', askedAt: 2 }
+  assert.equal(nextConflict([second, first])?.id, 'later-in-list')
+  assert.equal(nextConflict([second, { ...first, status: 'skipped' }])?.id, 'earlier-in-list')
+  assert.equal(nextConflict([]), undefined)
+})
+
+test('replace for all does not cover a name taken by a folder', () => {
+  assert.equal(conflictAction('replace', 'fail', true), 'ask')
+  assert.equal(conflictAction('rename', 'fail', true), 'retry')
+  assert.equal(conflictAction('fail', 'fail', true), 'skip')
+})
+
+test('files under a folder that was not created are recognised', () => {
+  assert.equal(isUnder('p/a', ['p/a']), true)
+  assert.equal(isUnder('p/a/b', ['p/a']), true)
+  assert.equal(isUnder('p/ab', ['p/a']), false)
+  assert.equal(isUnder('p', ['p/a']), false)
 })

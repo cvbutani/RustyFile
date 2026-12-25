@@ -3,7 +3,7 @@ import type { UploadItem } from '../hooks/useTusUpload'
 import { formatSize } from '../lib/format'
 import { iconButton, ledgerLabel, meta, textButton } from '../lib/ui'
 import type { Conflict } from '../lib/upload'
-import { visibleUploads } from '../lib/uploadTree'
+import { nextConflict, visibleUploads } from '../lib/uploadTree'
 import ConflictDialog from './ConflictDialog'
 import PourLine, { type PourState } from './PourLine'
 
@@ -54,7 +54,7 @@ export default function UploadManager({
     !preparing &&
     items.every((i) => i.status === 'complete' || i.status === 'error' || i.status === 'skipped')
   const rows = visibleUploads(items, ROW_LIMIT)
-  const asking = items.find((i) => i.status === 'conflict')
+  const asking = nextConflict(items)
 
   return (
     <div className="bg-surface border-b border-rule px-4 md:px-6 py-2 max-h-[40vh] overflow-y-auto shrink-0">
@@ -128,6 +128,7 @@ export default function UploadManager({
           name={asking.name.split('/').pop()!}
           folder={asking.folder}
           canApplyToAll={asking.inBatch}
+          canReplace={!asking.takenByFolder}
           onChoose={(choice, applyToAll) => onResolve(asking.id, choice, applyToAll)}
         />
       )}

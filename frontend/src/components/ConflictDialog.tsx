@@ -8,10 +8,11 @@ interface ConflictDialogProps {
   folder: string
   /** Offer to answer for the rest of the batch. */
   canApplyToAll: boolean
+  canReplace: boolean
   onChoose: (choice: Conflict, applyToAll: boolean) => void
 }
 
-export default function ConflictDialog({ name, folder, canApplyToAll, onChoose }: ConflictDialogProps) {
+export default function ConflictDialog({ name, folder, canApplyToAll, canReplace, onChoose }: ConflictDialogProps) {
   const [applyToAll, setApplyToAll] = useState(false)
   const choose = (choice: Conflict) => onChoose(choice, applyToAll)
 
@@ -31,9 +32,11 @@ export default function ConflictDialog({ name, folder, canApplyToAll, onChoose }
         <button onClick={() => choose('fail')} className={textButton} data-autofocus>
           Skip
         </button>
-        <button onClick={() => choose('replace')} className={secondaryButton}>
-          Replace
-        </button>
+        {canReplace && (
+          <button onClick={() => choose('replace')} className={secondaryButton}>
+            Replace
+          </button>
+        )}
         <button onClick={() => choose('rename')} className={primaryButton}>
           Keep both
         </button>

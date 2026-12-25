@@ -10,7 +10,8 @@ COPY frontend/ .
 RUN pnpm run build
 
 # Stage 2: Build Rust binary
-FROM rust:1.88-alpine@sha256:9dfaae478ecd298b6b5a039e1f2cc4fc040fc818a2de9aa78fa714dea036574d AS builder
+# Keep this version in step with rust-toolchain.toml.
+FROM rust:1.91.0-alpine@sha256:a3e3d30122c08c0ed85dcd8867d956f066be23c32ed67a0453bc04ce478ad69b AS builder
 RUN apk add --no-cache musl-dev
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
@@ -37,6 +38,7 @@ ENV RUSTYFILE_DATA_DIR=/config
 EXPOSE 3060
 VOLUME ["/data", "/config"]
 
-HEALTHCHECK --interval=30s --timeout=3s CMD wget -q --spider http://localhost:3060/api/health || exit 1
+# 127.0.0.1, not localhost: the server listens on IPv4 and localhost may resolve to ::1.
+HEALTHCHECK --interval=30s --timeout=3s CMD wget -q --spider "http://127.0.0.1:${RUSTYFILE_PORT}/api/health" || exit 1
 
 ENTRYPOINT ["rustyfile"]

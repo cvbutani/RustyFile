@@ -75,6 +75,10 @@ docker run -d \
 # Visit http://localhost:3060
 ```
 
+The container runs as UID 1000. A host directory mounted at `/data` or `/config` must be writable by that user (`sudo chown -R 1000:1000 /path/to/your/files`); create it first, or Docker creates it owned by root. Named volumes need no setup.
+
+The auth cookie is `Secure` by default. To sign in over plain HTTP from another machine, set `-e RUSTYFILE_SECURE_COOKIE=false`, or put a TLS reverse proxy in front.
+
 ### Docker Compose
 
 ```yaml
@@ -136,7 +140,7 @@ CLI flags  >  Environment variables (RUSTYFILE_*)  >  config.toml  >  Defaults
 | `--min-password-length` | `RUSTYFILE_MIN_PASSWORD_LENGTH` | `10` | Minimum password length |
 | `--max-password-length` | `RUSTYFILE_MAX_PASSWORD_LENGTH` | `128` | Maximum password length (Argon2 DoS protection) |
 | `--max-upload-bytes` | `RUSTYFILE_MAX_UPLOAD_BYTES` | `52428800` | Max request body size (50 MB) |
-| `--max-file-bytes` | `RUSTYFILE_MAX_FILE_BYTES` | `0` | Max size of a whole uploaded file (0 = unlimited; not yet enforced) |
+| `--max-file-bytes` | `RUSTYFILE_MAX_FILE_BYTES` | `0` | Max size of a whole uploaded file (0 = unlimited) |
 | `--max-listing-items` | `RUSTYFILE_MAX_LISTING_ITEMS` | `10000` | Max items in directory listing |
 | `--setup-timeout-minutes` | `RUSTYFILE_SETUP_TIMEOUT_MINUTES` | `5` | Setup wizard timeout |
 | `--tus-expiry-hours` | `RUSTYFILE_TUS_EXPIRY_HOURS` | `24` | Hours before incomplete uploads expire |
@@ -228,8 +232,8 @@ Search supports these query parameters: `q` (query), `scope` (names/content/both
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `OPTIONS` | `/api/tus/` | TUS capability discovery |
-| `POST` | `/api/tus/` | Create upload (`Upload-Length` + `Upload-Metadata` headers) |
+| `OPTIONS` | `/api/tus` | TUS capability discovery |
+| `POST` | `/api/tus` | Create upload (`Upload-Length` + `Upload-Metadata` headers) |
 | `HEAD` | `/api/tus/{id}` | Query upload offset |
 | `PATCH` | `/api/tus/{id}` | Append chunk (`Content-Type: application/offset+octet-stream`, optional `Upload-Checksum: sha256 <base64>`) |
 | `DELETE` | `/api/tus/{id}` | Cancel and delete upload |

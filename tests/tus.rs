@@ -346,6 +346,8 @@ async fn spawn_with_max_file_bytes(max_file_bytes: u64) -> TestApp {
         trash_retention_days: 30,
         max_versions_per_file: 10,
         version_retention_days: 90,
+        dav_enabled: false,
+        dav_allow_insecure: false,
     };
 
     let pool = rustyfile::db::create_pool(&config).unwrap();

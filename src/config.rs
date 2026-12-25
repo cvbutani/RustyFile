@@ -106,6 +106,14 @@ struct CliArgs {
     /// Days to keep file versions (0 = keep forever)
     #[arg(long, env = "RUSTYFILE_VERSION_RETENTION_DAYS")]
     version_retention_days: Option<u64>,
+
+    /// Serve the root over WebDAV at /dav
+    #[arg(long, env = "RUSTYFILE_DAV_ENABLED")]
+    dav_enabled: Option<bool>,
+
+    /// Accept WebDAV credentials over plain HTTP from other machines
+    #[arg(long, env = "RUSTYFILE_DAV_ALLOW_INSECURE")]
+    dav_allow_insecure: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -196,6 +204,14 @@ pub struct AppConfig {
     /// Days to keep file versions (0 = keep forever)
     #[serde(default = "default_version_retention_days")]
     pub version_retention_days: u64,
+
+    /// Serve the root over WebDAV at `/dav`, with API tokens as passwords.
+    #[serde(default)]
+    pub dav_enabled: bool,
+
+    /// Accept WebDAV credentials over plain HTTP from other machines.
+    #[serde(default)]
+    pub dav_allow_insecure: bool,
 }
 
 // ── Default value constants (single source of truth) ──────────────────────────
@@ -318,6 +334,8 @@ impl Default for AppConfig {
             trash_retention_days: DEFAULT_TRASH_RETENTION_DAYS,
             max_versions_per_file: DEFAULT_MAX_VERSIONS_PER_FILE,
             version_retention_days: DEFAULT_VERSION_RETENTION_DAYS,
+            dav_enabled: false,
+            dav_allow_insecure: false,
         }
     }
 }
@@ -372,6 +390,8 @@ impl AppConfig {
             trash_retention_days,
             max_versions_per_file,
             version_retention_days,
+            dav_enabled,
+            dav_allow_insecure,
         );
 
         let mut config: Self = figment.extract()?;
@@ -389,6 +409,11 @@ impl AppConfig {
     }
 
     pub fn log_security_warnings(&self) {
+        if self.dav_enabled && self.dav_allow_insecure {
+            tracing::warn!(
+                "RUSTYFILE_DAV_ALLOW_INSECURE is set; WebDAV API tokens may cross the network unencrypted."
+            );
+        }
         if self.cors_origins.trim() == "*" || self.cors_origins.trim().is_empty() {
             tracing::warn!(
                 "CORS allows all origins (*). Set RUSTYFILE_CORS_ORIGINS for production."
@@ -455,6 +480,14 @@ mod tests {
             arg.get_env().and_then(|e| e.to_str()),
             Some("RUSTYFILE_MAX_FILE_BYTES")
         );
+    }
+
+    #[test]
+    fn webdav_is_off_unless_enabled() {
+        let config = load(&[], "");
+        assert!(!config.dav_enabled && !config.dav_allow_insecure);
+        assert!(load(&[], "dav_enabled = true\n").dav_enabled);
+        assert!(load(&["--dav-allow-insecure", "true"], "").dav_allow_insecure);
     }
 
     #[test]

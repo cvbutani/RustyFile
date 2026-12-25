@@ -54,3 +54,11 @@ setup_timeout_minutes = 5
 # X-Forwarded-For is honored only when the direct peer is listed here.
 # Default: "127.0.0.1". Empty = forwarding headers are ignored.
 # trusted_proxies = "127.0.0.1,10.0.0.1"
+
+# WebDAV at /dav, for Windows, macOS and rclone (see the README). The password
+# is an API token. Off by default.
+# dav_enabled = true
+# WebDAV is refused over plain HTTP unless the client is this machine or a
+# trusted proxy sends X-Forwarded-Proto: https. This accepts it anyway (trusted
+# LAN, Docker port mapping): tokens then cross the network unencrypted.
+# dav_allow_insecure = false

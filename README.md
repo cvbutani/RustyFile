@@ -117,6 +117,42 @@ RustyFile is a single-owner drive designed to back a custom mobile app (the refe
 
 API tokens can browse and modify files, but cannot mint or manage tokens, change the password, or manage 2FA -- those require a web session (JWT).
 
+## WebDAV
+
+Set `RUSTYFILE_DAV_ENABLED=true` to mount the drive at `https://your-host/dav`.
+
+- **Sign-in:** Basic auth. The user name is ignored; the password is an API token (**Settings → API Tokens**). Your account password does not work.
+- **One token per device.** Tokens have no scopes: a WebDAV token can do everything an API token can. Revoke it to cut the device off.
+- **HTTPS is required.** Plain HTTP is accepted only from the same machine (`localhost`), or with `RUSTYFILE_DAV_ALLOW_INSECURE=true`, which sends the token unencrypted.
+
+**Windows**
+
+```bat
+net use Z: https://files.example.com/dav /user:me *
+```
+
+The `WebClient` service must be running. It limits files to about 50 MB by default; raise `FileSizeLimitInBytes` under `HKLM\SYSTEM\CurrentControlSet\Services\WebClient\Parameters` and restart the service. Windows sends Basic credentials only over HTTPS; do not change `BasicAuthLevel` to get around that.
+
+**macOS:** in Finder, choose **Go → Connect to Server** and enter `https://files.example.com/dav`.
+
+**rclone**
+
+```bash
+rclone config create drive webdav url=https://files.example.com/dav vendor=other user=me pass=rf_your_token --obscure
+rclone sync ./photos drive:photos --size-only
+```
+
+Modification times are not preserved. Use `--size-only` (misses edits that keep the size) or `--update --use-server-modtime`.
+
+**What to expect**
+
+- Deleted items, and anything a move or copy replaces, go to the trash. An overwritten file is kept as a version. macOS `._*` and `.DS_Store` files are removed for good.
+- Locks only bind other WebDAV clients, not the web UI or REST API, and are lost on restart.
+- Editors that save by renaming the original to a backup carry its history and favorite over to the backup name.
+- `max_file_bytes` limits uploads. `max_upload_bytes` does not apply.
+
+Behind a reverse proxy, allow the WebDAV methods, raise the body limit, keep the original `Host` header including any port (on a port other than 443, use `$http_host` in nginx, not `$host`), set `X-Forwarded-Proto`, and list the proxy in `RUSTYFILE_TRUSTED_PROXIES`. The nginx example under [Deployment](#deployment) does the headers.
+
 ## Configuration
 
 RustyFile uses layered configuration (highest priority wins):
@@ -154,6 +190,8 @@ CLI flags  >  Environment variables (RUSTYFILE_*)  >  config.toml  >  Defaults
 | `--trash-retention-days` | `RUSTYFILE_TRASH_RETENTION_DAYS` | `30` | Days to keep trashed items (0 = forever) |
 | `--max-versions-per-file` | `RUSTYFILE_MAX_VERSIONS_PER_FILE` | `10` | Maximum versions kept per file (0 = unlimited) |
 | `--version-retention-days` | `RUSTYFILE_VERSION_RETENTION_DAYS` | `90` | Days to keep file versions (0 = forever) |
+| `--dav-enabled` | `RUSTYFILE_DAV_ENABLED` | `false` | Serve the root over WebDAV at `/dav` |
+| `--dav-allow-insecure` | `RUSTYFILE_DAV_ALLOW_INSECURE` | `false` | Accept WebDAV over plain HTTP from other machines |
 
 See [`config.toml.example`](config.toml.example) for a full example.
 

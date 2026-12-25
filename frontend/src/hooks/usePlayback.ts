@@ -32,12 +32,16 @@ export function usePlayback(videoRef: React.RefObject<HTMLVideoElement | null>, 
     let disposed = false
     let hls: Hls | null = null
 
-    const fallBack = () => {
-      if (disposed) return
+    const keepPosition = () => {
       // Before metadata arrives there is no position worth keeping.
       if (video.readyState > 0) {
         resume.current = { path: filePath, time: video.currentTime, play: !video.paused }
       }
+    }
+
+    const fallBack = () => {
+      if (disposed) return
+      keepPosition()
       setFailedPath(filePath)
     }
 
@@ -61,6 +65,7 @@ export function usePlayback(videoRef: React.RefObject<HTMLVideoElement | null>, 
       hls = player
 
       let authRetries = 0
+      let mediaRecoveries = 0
       let refreshedBefore = lastRefreshed()
       let loaded = false
       player.on(HlsPlayer.Events.MANIFEST_PARSED, () => {
@@ -71,8 +76,20 @@ export function usePlayback(videoRef: React.RefObject<HTMLVideoElement | null>, 
         refreshedBefore = lastRefreshed()
       })
       player.on(HlsPlayer.Events.ERROR, (_event, data) => {
-        const action = errorAction({ fatal: data.fatal, status: data.response?.code, authRetries })
+        const action = errorAction({
+          fatal: data.fatal,
+          type: data.type,
+          status: data.response?.code,
+          authRetries,
+          mediaRecoveries,
+        })
         if (action === 'fallback') fallBack()
+        if (action === 'recover-media') {
+          mediaRecoveries += 1
+          // Re-attaching pauses the element; `loadedmetadata` resumes it.
+          keepPosition()
+          player.recoverMediaError()
+        }
         if (action !== 'retry-auth') return
         authRetries += 1
         void (async () => {

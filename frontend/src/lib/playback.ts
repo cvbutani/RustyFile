@@ -26,10 +26,14 @@ export function pickEngine(env: {
 
 export function errorAction(error: {
   fatal: boolean
+  /** hls.js `ErrorTypes` value. */
+  type: string
   status: number | undefined
   authRetries: number
-}): 'ignore' | 'retry-auth' | 'fallback' {
+  mediaRecoveries: number
+}): 'ignore' | 'retry-auth' | 'recover-media' | 'fallback' {
   if (!error.fatal) return 'ignore'
   if (error.status === 401 && error.authRetries < MAX_AUTH_RETRIES) return 'retry-auth'
+  if (error.type === 'mediaError' && error.mediaRecoveries === 0) return 'recover-media'
   return 'fallback'
 }

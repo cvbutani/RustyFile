@@ -36,17 +36,25 @@ test('audio is recognised by extension', () => {
   assert.equal(isAudioPath('album.mp3/clip.mkv'), false)
 })
 
+const fatal = { fatal: true, type: 'networkError', status: undefined, authRetries: 0, mediaRecoveries: 0 }
+
 test('hls.js recovers from non-fatal errors by itself', () => {
-  assert.equal(errorAction({ fatal: false, status: 500, authRetries: 0 }), 'ignore')
+  assert.equal(errorAction({ ...fatal, fatal: false, status: 500 }), 'ignore')
 })
 
 test('a fatal error falls back to the direct file', () => {
   // ffmpeg unavailable (500 on the playlist), then a codec or decode error.
-  assert.equal(errorAction({ fatal: true, status: 500, authRetries: 0 }), 'fallback')
-  assert.equal(errorAction({ fatal: true, status: undefined, authRetries: 0 }), 'fallback')
+  assert.equal(errorAction({ ...fatal, status: 500 }), 'fallback')
+  assert.equal(errorAction(fatal), 'fallback')
 })
 
 test('a request that crossed a session refresh is retried, a bounded number of times', () => {
-  assert.equal(errorAction({ fatal: true, status: 401, authRetries: 0 }), 'retry-auth')
-  assert.equal(errorAction({ fatal: true, status: 401, authRetries: MAX_AUTH_RETRIES }), 'fallback')
+  assert.equal(errorAction({ ...fatal, status: 401 }), 'retry-auth')
+  assert.equal(errorAction({ ...fatal, status: 401, authRetries: MAX_AUTH_RETRIES }), 'fallback')
+})
+
+test('a fatal media error is recovered once before falling back', () => {
+  // The direct file (MKV, say) may not play at all.
+  assert.equal(errorAction({ ...fatal, type: 'mediaError' }), 'recover-media')
+  assert.equal(errorAction({ ...fatal, type: 'mediaError', mediaRecoveries: 1 }), 'fallback')
 })

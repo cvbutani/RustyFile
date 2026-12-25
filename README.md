@@ -261,7 +261,7 @@ docker compose run --rm rustyfile restore rustyfile-20260101T030000000Z.db
 docker compose start rustyfile
 ```
 
-The replaced database is kept in the same directory as `pre-restore-*.db`. Web sessions are signed out. Passwords and API tokens return to their state at the time of the snapshot, so revoke again any token revoked since.
+The replaced database is kept in the same directory as `pre-restore-*.db`. Web sessions are signed out and share links are removed. Passwords and API tokens return to their state at the time of the snapshot, so revoke again any token revoked since.
 
 ## API Reference
 

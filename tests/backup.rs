@@ -24,6 +24,8 @@ fn make_database(config: &AppConfig, marker: &str) {
          CREATE TABLE users (id INTEGER);
          CREATE TABLE sessions (id TEXT);
          INSERT INTO sessions VALUES ('signed-in');
+         CREATE TABLE shares (id INTEGER);
+         INSERT INTO shares VALUES (1);
          CREATE TABLE marker (value TEXT);
          INSERT INTO marker VALUES ('{marker}');",
         rustyfile::db::SCHEMA_VERSION
@@ -63,6 +65,10 @@ fn restore_brings_back_the_snapshot_and_keeps_the_replaced_database() {
         .query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0))
         .unwrap();
     assert_eq!(sessions, 0);
+    let shares: i64 = conn
+        .query_row("SELECT COUNT(*) FROM shares", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(shares, 0, "a revoked link must not come back");
 }
 
 #[test]

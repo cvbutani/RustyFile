@@ -249,8 +249,9 @@ pub struct Restored {
 }
 
 /// Replaces the database with `snapshot`, a path or the name of a file in the
-/// backup directory. The server must be stopped. Web sessions are dropped, so
-/// that a restore cannot bring back a session that was signed out since.
+/// backup directory. The server must be stopped. Web sessions and share links
+/// are dropped, so that a restore cannot bring back a session that was signed
+/// out, or a public link that was revoked, since.
 pub fn restore(config: &AppConfig, snapshot: &str) -> anyhow::Result<Restored> {
     let data_dir = Path::new(&config.data_dir);
     anyhow::ensure!(
@@ -278,6 +279,15 @@ pub fn restore(config: &AppConfig, snapshot: &str) -> anyhow::Result<Restored> {
         {
             let conn = Connection::open(&staged)?;
             conn.execute("DELETE FROM sessions", [])?;
+            // Snapshots taken before share links have no such table.
+            let has_shares: bool = conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'shares')",
+                [],
+                |row| row.get(0),
+            )?;
+            if has_shares {
+                conn.execute("DELETE FROM shares", [])?;
+            }
             conn.query_row("PRAGMA journal_mode=DELETE", [], |_| Ok(()))?;
             conn.close().map_err(|(_, e)| e)?;
         }

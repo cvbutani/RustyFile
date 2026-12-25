@@ -223,7 +223,8 @@ Conditional writes: send `If-Match: <etag>` to overwrite only the version you la
 | `PUT` | `/api/favorites/{path}` | Star a path |
 | `DELETE` | `/api/favorites/{path}` | Unstar a path |
 | `GET` | `/api/recent` | Recently changed existing paths |
-| `GET` | `/api/system/stats` | Storage usage (root, trash, versions, thumbnails, DB) |
+| `GET` | `/api/system/stats` | Storage usage (root, trash, versions, thumbnails, DB) and disk space |
+| `GET` | `/api/system/disk` | Total and free bytes of the disk holding the served root |
 | `GET` | `/api/openapi.json` | OpenAPI document |
 
 Search supports these query parameters: `q` (query), `scope` (names/content/both), `type` (file/dir/image/video/audio/document), `min_size`, `max_size`, `after`, `before`, `path` (scope to directory), `limit` (default 50), `offset`.

@@ -76,20 +76,31 @@ async fn stats_report_disk_space() {
 }
 
 #[tokio::test]
-async fn stats_disk_only_skips_the_tree_walk() {
+async fn disk_requires_auth() {
+    let app = TestApp::spawn().await;
+    let resp = app
+        .client
+        .get(app.url("/api/system/disk"))
+        .send()
+        .await
+        .expect("Failed to send request");
+    assert_eq!(resp.status(), 401);
+}
+
+#[tokio::test]
+async fn disk_reports_only_disk_space() {
     let app = TestApp::spawn().await;
     let token = app.create_admin().await;
-    app.write_file("a.txt", b"12345");
 
     let resp = app
         .client
-        .get(app.url("/api/system/stats?disk_only=true"))
+        .get(app.url("/api/system/disk"))
         .bearer_auth(&token)
         .send()
         .await
         .expect("Failed to fetch disk space");
     assert_eq!(resp.status(), 200);
-    let body: serde_json::Value = resp.json().await.expect("Failed to parse stats");
+    let body: serde_json::Value = resp.json().await.expect("Failed to parse disk space");
 
     let mut keys: Vec<&str> = body
         .as_object()
@@ -99,4 +110,5 @@ async fn stats_disk_only_skips_the_tree_walk() {
         .collect();
     keys.sort_unstable();
     assert_eq!(keys, ["disk_free_bytes", "disk_total_bytes"]);
+    assert!(body["disk_total_bytes"].as_u64().unwrap() > 0);
 }

@@ -653,3 +653,230 @@ async fn tus_result_is_not_private_and_folders_keep_their_mode() {
     assert_eq!(mode("shared/private.txt"), 0o644);
     assert_eq!(mode("shared"), 0o755);
 }
+
+async fn execute_sql(app: &TestApp, sql: &'static str) {
+    let conn = app.db.get().await.unwrap();
+    conn.interact(move |c| c.execute_batch(sql))
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn tus_does_not_overwrite_when_the_old_content_cannot_be_versioned() {
+    let app = TestApp::spawn().await;
+    let token = app.create_admin().await;
+    app.write_file("a.txt", b"old");
+    // A plain file where the version store should be makes the snapshot fail.
+    let versions = app.data_dir.path().join("versions");
+    std::fs::write(&versions, b"").unwrap();
+
+    let url = location(&post_upload(&app, &token, 4, &[("filename", "a.txt")]).await);
+    let resp = patch_upload(&app, &token, &url, 0, b"data".to_vec()).await;
+    assert!(resp.status().is_server_error(), "{}", resp.status());
+    assert_eq!(read(&app, "a.txt"), b"old");
+
+    std::fs::remove_file(&versions).unwrap();
+    let resp = patch_upload(&app, &token, &url, 4, Vec::new()).await;
+    assert_eq!(resp.status(), 204);
+    assert_eq!(read(&app, "a.txt"), b"data");
+    assert_eq!(version_count(&app, "a.txt").await, 1);
+}
+
+/// Uploads `data` while the database refuses to record completion, so the file
+/// is moved but the upload stays pending. Returns the upload URL.
+async fn upload_moved_but_not_marked(app: &TestApp, token: &str, conflict: &str) -> String {
+    let metadata = [("filename", "a.txt"), ("conflict", conflict)];
+    let url = location(&post_upload(app, token, 4, &metadata).await);
+    execute_sql(
+        app,
+        "CREATE TRIGGER block_completion BEFORE UPDATE OF completed ON uploads
+         BEGIN SELECT RAISE(ABORT, 'blocked'); END;",
+    )
+    .await;
+    let resp = patch_upload(app, token, &url, 0, b"data".to_vec()).await;
+    assert!(resp.status().is_server_error(), "{}", resp.status());
+    execute_sql(app, "DROP TRIGGER block_completion;").await;
+    url
+}
+
+fn root_names(app: &TestApp) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(app.root_dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[tokio::test]
+async fn tus_retry_completes_a_moved_but_unmarked_upload() {
+    for (conflict, existing, stored) in [
+        ("replace", true, "a.txt"),
+        ("rename", true, "a (1).txt"),
+        ("fail", false, "a.txt"),
+    ] {
+        for use_head in [false, true] {
+            let app = TestApp::spawn().await;
+            let token = app.create_admin().await;
+            if existing {
+                app.write_file("a.txt", b"same");
+            }
+            let url = upload_moved_but_not_marked(&app, &token, conflict).await;
+            assert_eq!(read(&app, stored), b"data");
+            let names = root_names(&app);
+
+            if use_head {
+                let resp = head_upload(&app, &token, &url).await;
+                assert_eq!(resp.status(), 200, "{conflict}");
+                assert_eq!(resp.headers()["upload-offset"], "4");
+            } else {
+                let resp = patch_upload(&app, &token, &url, 4, Vec::new()).await;
+                assert_eq!(resp.status(), 204, "{conflict}");
+            }
+
+            assert_eq!(read(&app, stored), b"data");
+            assert_eq!(root_names(&app), names, "no extra files ({conflict})");
+            // Completed uploads accept no further PATCH.
+            let resp = patch_upload(&app, &token, &url, 4, Vec::new()).await;
+            assert_eq!(resp.status(), 404, "{conflict}");
+        }
+    }
+}
+
+/// The staged bytes are gone and a different file of the same size is at the
+/// target: that file must not be claimed as this upload.
+#[tokio::test]
+async fn tus_retry_does_not_claim_an_unrelated_file_of_the_same_size() {
+    for conflict in ["replace", "rename", "fail"] {
+        let app = TestApp::spawn().await;
+        let token = app.create_admin().await;
+        let url = upload_moved_but_not_marked(&app, &token, conflict).await;
+        std::fs::remove_file(app.root_dir.path().join("a.txt")).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        app.write_file("a.txt", b"else");
+
+        let resp = head_upload(&app, &token, &url).await;
+        assert_eq!(resp.status(), 404, "{conflict}");
+        assert_eq!(read(&app, "a.txt"), b"else");
+        assert_eq!(root_names(&app), ["a.txt"], "{conflict}");
+    }
+}
+
+/// A HEAD that waits for the upload lock while the upload is cancelled must not
+/// answer offset == length, which clients read as success.
+#[tokio::test]
+async fn tus_head_reports_404_when_the_upload_is_cancelled_under_it() {
+    let app = std::sync::Arc::new(TestApp::spawn().await);
+    let token = app.create_admin().await;
+    let url = upload_with_blocked_destination(&app, &token).await;
+
+    // A PATCH whose body has not ended yet holds the upload lock.
+    let (end_body, body_end) = tokio::sync::oneshot::channel::<()>();
+    let body = reqwest::Body::wrap_stream(futures_util::stream::once(async move {
+        let _ = body_end.await;
+        Ok::<_, std::io::Error>(Vec::new())
+    }));
+    let patch = tokio::spawn(
+        app.client
+            .patch(app.url(&url))
+            .bearer_auth(&token)
+            .header("Upload-Offset", "4")
+            .header("Content-Type", "application/offset+octet-stream")
+            .body(body)
+            .send(),
+    );
+    let pause = || tokio::time::sleep(std::time::Duration::from_millis(500));
+    pause().await;
+
+    let head = {
+        let (app, token, url) = (app.clone(), token.clone(), url.clone());
+        tokio::spawn(async move { head_upload(&app, &token, &url).await })
+    };
+    pause().await;
+    let resp = app
+        .client
+        .delete(app.url(&url))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 204);
+    end_body.send(()).unwrap();
+
+    assert_eq!(head.await.unwrap().status(), 404);
+    let _ = patch.await;
+}
+
+/// `name:stream` writes an NTFS alternate data stream and hides the real
+/// extension from the blocklist.
+#[cfg(windows)]
+#[tokio::test]
+async fn tus_rejects_colons_in_filenames_on_windows() {
+    let app = TestApp::spawn().await;
+    let token = app.create_admin().await;
+    for name in ["x.exe:s", "x.exe::$DATA", "a.txt:stream", "c:x.txt"] {
+        let resp = post_upload(&app, &token, 0, &[("filename", name)]).await;
+        assert_eq!(resp.status(), 400, "{name}");
+    }
+    assert!(root_names(&app).is_empty());
+}
+
+/// A credential revoked while the last bytes are in flight must not leave the
+/// upload marked complete with no file.
+#[tokio::test]
+async fn tus_revoked_credential_at_completion_leaves_the_upload_retryable() {
+    let app = TestApp::spawn().await;
+    let session = app.create_admin().await;
+    let created: serde_json::Value = app
+        .client
+        .post(app.url("/api/tokens"))
+        .bearer_auth(&session)
+        .json(&serde_json::json!({ "name": "uploader" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let api_token = created["token"].as_str().unwrap();
+    let url = location(&post_upload(&app, api_token, 4, &[("filename", "a.txt")]).await);
+
+    // Send all the bytes but hold the body open, then revoke the token.
+    let (end_body, body_end) = tokio::sync::oneshot::channel::<()>();
+    let first = futures_util::stream::once(async { Ok::<_, std::io::Error>(b"data".to_vec()) });
+    let last = futures_util::stream::once(async move {
+        let _ = body_end.await;
+        Ok::<_, std::io::Error>(Vec::new())
+    });
+    let patch = tokio::spawn(
+        app.client
+            .patch(app.url(&url))
+            .bearer_auth(api_token)
+            .header("Upload-Offset", "0")
+            .header("Content-Type", "application/offset+octet-stream")
+            .body(reqwest::Body::wrap_stream(futures_util::StreamExt::chain(
+                first, last,
+            )))
+            .send(),
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let resp = app
+        .client
+        .delete(app.url(&format!("/api/tokens/{}", created["id"])))
+        .bearer_auth(&session)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 204);
+    end_body.send(()).unwrap();
+
+    assert_eq!(patch.await.unwrap().unwrap().status(), 401);
+    assert!(!app.root_dir.path().join("a.txt").exists());
+
+    // Another credential finishes it; offset == length now means a file exists.
+    let resp = head_upload(&app, &session, &url).await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.headers()["upload-offset"], "4");
+    assert_eq!(read(&app, "a.txt"), b"data");
+}

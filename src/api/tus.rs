@@ -126,6 +126,23 @@ fn target_exists_error() -> AppError {
     AppError::Conflict("A file with that name already exists".into())
 }
 
+/// Records where an upload was about to be moved, and the staged file's
+/// identity. See `moved_target`.
+fn marker_path(cache_dir: &str, upload_id: &str) -> PathBuf {
+    temp_path(cache_dir, &format!("{upload_id}.moving"))
+}
+
+/// On Windows `name:stream` writes an NTFS alternate data stream, which also
+/// hides the real extension from the blocklist.
+fn check_stream_name(filename: &str) -> Result<(), AppError> {
+    if cfg!(windows) && filename.contains(':') {
+        return Err(AppError::BadRequest(
+            "Invalid filename: ':' is not allowed".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Enforces the whole-file limit (`max_file_bytes`, 0 = unlimited).
 fn check_file_size(state: &AppState, total_bytes: i64) -> Result<(), AppError> {
     let max = state.config.max_file_bytes;
@@ -208,6 +225,8 @@ pub(crate) async fn create_upload(
         .map(|i| metadata.swap_remove(i).1)
         .ok_or_else(|| AppError::BadRequest("Upload-Metadata must include 'filename'".into()))?;
 
+    // Checked before sanitizing, which drops a `c:` drive prefix.
+    check_stream_name(&raw_filename)?;
     let filename = file_ops::sanitize_filename(&raw_filename)?;
 
     file_ops::check_blocked_extension(&filename, &state.blocked_extensions)?;
@@ -347,8 +366,13 @@ pub(crate) async fn query_offset(
         let lock = upload_lock(&upload_id);
         let _guard = lock.lock().await;
         match complete_upload(&state, &upload_id, &principal).await {
-            // A concurrent request finished it while we waited for the lock.
-            Err(AppError::UploadNotFound(_)) => {}
+            // Either a concurrent request finished it while we waited for the
+            // lock, or it was cancelled or expired. Only the former succeeded.
+            Err(AppError::UploadNotFound(id)) => {
+                if !is_completed(&state, &upload_id).await? {
+                    return Err(AppError::UploadNotFound(id));
+                }
+            }
             result => result?,
         }
     }
@@ -481,7 +505,13 @@ pub(crate) async fn append_chunk(
     // (body error, IO error, or the chunk overflowing the declared
     // Upload-Length) truncate back to the recorded offset so the temp file
     // stays consistent with the DB state.
-    let chunk_len = {
+    // A retry after the move has no staging file left to append to.
+    let already_moved =
+        received_bytes >= total_bytes && matches!(tokio::fs::try_exists(&tmp).await, Ok(false));
+
+    let chunk_len = if already_moved {
+        0
+    } else {
         let mut file = tokio::fs::OpenOptions::new()
             .write(true)
             .open(&tmp)
@@ -626,62 +656,21 @@ async fn complete_upload(
         })?;
 
     let tmp = temp_path(&state.config.cache_dir, upload_id);
-    // HEAD reaches here without the checks PATCH makes.
-    if let Err(err) = check_file_size(state, total_bytes)
-        .and_then(|()| file_ops::check_blocked_extension(&filename, &state.blocked_extensions))
-    {
-        discard_failed_upload(state, upload_id, &tmp).await;
-        return Err(err);
-    }
-
     let dest_dir = resolve_destination(state, &destination)?;
-    let canonical_dest = if tokio::fs::symlink_metadata(&dest_dir).await.is_ok() {
-        dest_dir.canonicalize().map_err(AppError::Io)?
-    } else {
-        dest_dir.clone()
+    let final_path = match moved_target(state, upload_id).await {
+        // An earlier attempt moved the file but could not record it.
+        Some(path) => {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            path
+        }
+        // The bytes are gone and cannot be accounted for: the client has to
+        // send them again.
+        None if matches!(tokio::fs::try_exists(&tmp).await, Ok(false)) => {
+            discard_failed_upload(state, upload_id, &tmp).await;
+            return Err(AppError::UploadNotFound(upload_id.to_string()));
+        }
+        None => move_upload(state, upload_id, &tmp, &dest_dir, &filename, total_bytes).await?,
     };
-    if !canonical_dest.starts_with(&*state.canonical_root) {
-        discard_failed_upload(state, upload_id, &tmp).await;
-        return Err(AppError::Forbidden(
-            "Upload destination escapes root directory".into(),
-        ));
-    }
-    // Only newly created folders are made private; an existing destination
-    // (possibly the root) keeps its mode.
-    if !canonical_dest.is_dir() {
-        file_ops::create_private_dir_all(&canonical_dest).await?;
-    }
-
-    let target = canonical_dest.join(&filename);
-    let final_path =
-        match Conflict::of_upload_id(upload_id) {
-            Conflict::Replace => {
-                if tokio::fs::symlink_metadata(&target)
-                    .await
-                    .is_ok_and(|meta| meta.file_type().is_symlink())
-                {
-                    discard_failed_upload(state, upload_id, &tmp).await;
-                    return Err(AppError::Forbidden("Upload target is a symlink".into()));
-                }
-                replace_target(state, &tmp, &target).await.inspect_err(|e| {
-                tracing::warn!(upload_id = %upload_id, "TUS upload not moved into place: {e}");
-            })?;
-                target
-            }
-            mode => {
-                let claimed = claim_name(&target, mode).await?;
-                let moved = match set_result_mode(&tmp, None).await {
-                    Ok(()) => move_into_place(&tmp, &claimed).await,
-                    Err(e) => Err(e),
-                };
-                if let Err(e) = moved {
-                    // Free the name for the retry.
-                    let _ = tokio::fs::remove_file(&claimed).await;
-                    return Err(AppError::Io(e));
-                }
-                claimed
-            }
-        };
 
     let uid = upload_id.to_string();
     crate::db::interact(&state.db, move |conn| {
@@ -692,6 +681,7 @@ async fn complete_upload(
         Ok(())
     })
     .await?;
+    let _ = tokio::fs::remove_file(marker_path(&state.config.cache_dir, upload_id)).await;
     UPLOAD_LOCKS.remove(upload_id);
 
     tracing::info!(
@@ -723,25 +713,157 @@ async fn complete_upload(
     Ok(())
 }
 
-/// Moves `tmp` over `target`, snapshotting any file already there.
-async fn replace_target(state: &AppState, tmp: &FsPath, target: &FsPath) -> Result<(), AppError> {
+/// Moves the staged file to its target according to the conflict mode and
+/// returns where it ended up.
+async fn move_upload(
+    state: &AppState,
+    upload_id: &str,
+    tmp: &FsPath,
+    dest_dir: &FsPath,
+    filename: &str,
+    total_bytes: i64,
+) -> Result<PathBuf, AppError> {
+    // HEAD reaches here without the checks PATCH makes.
+    if let Err(err) = check_file_size(state, total_bytes)
+        .and_then(|()| check_stream_name(filename))
+        .and_then(|()| file_ops::check_blocked_extension(filename, &state.blocked_extensions))
+    {
+        discard_failed_upload(state, upload_id, tmp).await;
+        return Err(err);
+    }
+
+    let canonical_dest = if tokio::fs::symlink_metadata(dest_dir).await.is_ok() {
+        dest_dir.canonicalize().map_err(AppError::Io)?
+    } else {
+        dest_dir.to_path_buf()
+    };
+    if !canonical_dest.starts_with(&*state.canonical_root) {
+        discard_failed_upload(state, upload_id, tmp).await;
+        return Err(AppError::Forbidden(
+            "Upload destination escapes root directory".into(),
+        ));
+    }
+    // Only newly created folders are made private; an existing destination
+    // (possibly the root) keeps its mode.
+    if !canonical_dest.is_dir() {
+        file_ops::create_private_dir_all(&canonical_dest).await?;
+    }
+
+    let target = canonical_dest.join(filename);
+    match Conflict::of_upload_id(upload_id) {
+        Conflict::Replace => {
+            if tokio::fs::symlink_metadata(&target)
+                .await
+                .is_ok_and(|meta| meta.file_type().is_symlink())
+            {
+                discard_failed_upload(state, upload_id, tmp).await;
+                return Err(AppError::Forbidden("Upload target is a symlink".into()));
+            }
+            replace_target(state, upload_id, tmp, &target)
+                .await
+                .inspect_err(|e| {
+                    tracing::warn!(upload_id = %upload_id, "TUS upload not moved into place: {e}");
+                })?;
+            Ok(target)
+        }
+        mode => {
+            let claimed = claim_name(&target, mode).await?;
+            let moved = async {
+                set_result_mode(tmp, None).await?;
+                write_marker(state, upload_id, tmp, &claimed).await?;
+                move_into_place(tmp, &claimed).await
+            }
+            .await;
+            if let Err(e) = moved {
+                // Free the name for the retry.
+                let _ = tokio::fs::remove_file(&claimed).await;
+                return Err(AppError::Io(e));
+            }
+            Ok(claimed)
+        }
+    }
+}
+
+/// Writes the marker that lets a retry recognise a finished move. Must happen
+/// before the move.
+async fn write_marker(
+    state: &AppState,
+    upload_id: &str,
+    tmp: &FsPath,
+    target: &FsPath,
+) -> std::io::Result<()> {
+    let staged = tokio::fs::metadata(tmp).await?;
+    let relative = target
+        .strip_prefix(&*state.canonical_root)
+        .unwrap_or(target)
+        .to_string_lossy();
+    let marker = format!("{}\n{relative}", file_identity(&staged)?);
+    let path = marker_path(&state.config.cache_dir, upload_id);
+    let mut file = tokio::fs::File::create(path).await?;
+    file.write_all(marker.as_bytes()).await?;
+    file.sync_all().await
+}
+
+/// Size and modification time: kept by a rename and by `copy_into_place`.
+fn file_identity(metadata: &std::fs::Metadata) -> std::io::Result<String> {
+    let modified = metadata
+        .modified()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    Ok(format!("{}\n{}", metadata.len(), modified.as_nanos()))
+}
+
+/// The target of an earlier move, only if the file there is the staged one:
+/// same size and same nanosecond modification time. A file that merely has the
+/// same name and size does not match.
+async fn moved_target(state: &AppState, upload_id: &str) -> Option<PathBuf> {
+    let marker = tokio::fs::read_to_string(marker_path(&state.config.cache_dir, upload_id))
+        .await
+        .ok()?;
+    let mut parts = marker.splitn(3, '\n');
+    let identity = format!("{}\n{}", parts.next()?, parts.next()?);
+    let target = state.canonical_root.join(parts.next()?);
+    let metadata = tokio::fs::symlink_metadata(&target).await.ok()?;
+    (metadata.is_file() && file_identity(&metadata).ok()? == identity).then_some(target)
+}
+
+async fn is_completed(state: &AppState, upload_id: &str) -> Result<bool, AppError> {
+    let uid = upload_id.to_string();
+    crate::db::interact(&state.db, move |conn| {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM uploads WHERE id = ?1 AND completed = 1)",
+            params![uid],
+            |row| row.get(0),
+        )
+    })
+    .await
+}
+
+/// Moves `tmp` over `target`, snapshotting any file already there. Fails
+/// without touching the target if its content cannot be kept.
+async fn replace_target(
+    state: &AppState,
+    upload_id: &str,
+    tmp: &FsPath,
+    target: &FsPath,
+) -> Result<(), AppError> {
     let version_rel = target
         .strip_prefix(&*state.canonical_root)
         .map(file_ops::relative_path_string)
         .unwrap_or_default();
-    if let Err(e) = crate::services::versions::snapshot(
+    crate::services::versions::snapshot(
         &state.db,
         &state.config.data_dir,
         target,
         &version_rel,
         None,
     )
-    .await
-    {
-        tracing::warn!("Failed to snapshot upload target version: {e}");
-    }
+    .await?;
 
     set_result_mode(tmp, Some(target))
+        .await
+        .map_err(AppError::Io)?;
+    write_marker(state, upload_id, tmp, target)
         .await
         .map_err(AppError::Io)?;
     move_into_place(tmp, target).await.map_err(AppError::Io)
@@ -820,12 +942,19 @@ async fn copy_into_place(source: &FsPath, target: &FsPath) -> std::io::Result<()
     let copied = async {
         // Copies the permissions along with the content.
         tokio::fs::copy(source, &partial).await?;
-        tokio::fs::OpenOptions::new()
+        let modified = tokio::fs::metadata(source).await?.modified()?;
+        let file = tokio::fs::OpenOptions::new()
             .write(true)
             .open(&partial)
             .await?
-            .sync_all()
-            .await?;
+            .into_std()
+            .await;
+        // `moved_target` relies on the time, which not every platform copies.
+        tokio::task::spawn_blocking(move || {
+            file.set_modified(modified)?;
+            file.sync_all()
+        })
+        .await??;
         tokio::fs::rename(&partial, target).await
     }
     .await;
@@ -847,6 +976,7 @@ async fn discard_failed_upload(state: &AppState, upload_id: &str, tmp: &std::pat
     })
     .await;
     let _ = tokio::fs::remove_file(tmp).await;
+    let _ = tokio::fs::remove_file(marker_path(&state.config.cache_dir, upload_id)).await;
     UPLOAD_LOCKS.remove(upload_id);
 }
 
@@ -881,6 +1011,7 @@ pub(crate) async fn cancel_upload(
 
     let tmp = temp_path(&state.config.cache_dir, &upload_id);
     let _ = tokio::fs::remove_file(&tmp).await;
+    let _ = tokio::fs::remove_file(marker_path(&state.config.cache_dir, &upload_id)).await;
 
     let mut resp_headers = HeaderMap::new();
     resp_headers.insert(
@@ -938,6 +1069,7 @@ async fn cleanup_expired(db: &deadpool_sqlite::Pool, cache_dir: &str) -> Result<
     for id in &expired_ids {
         let tmp = temp_path(cache_dir, id);
         let _ = tokio::fs::remove_file(&tmp).await;
+        let _ = tokio::fs::remove_file(marker_path(cache_dir, id)).await;
     }
 
     crate::db::interact(db, move |conn| {
@@ -1005,11 +1137,22 @@ mod tests {
         let target = to.path().join("file.txt");
         std::fs::write(&source, b"new").unwrap();
         std::fs::write(&target, b"old").unwrap();
+        let modified = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(&source)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
 
         copy_into_place(&source, &target).await.unwrap();
 
         assert_eq!(std::fs::read(&target).unwrap(), b"new");
         assert!(!source.exists());
+        assert_eq!(
+            std::fs::metadata(&target).unwrap().modified().unwrap(),
+            modified
+        );
         assert_eq!(std::fs::read_dir(to.path()).unwrap().count(), 1);
     }
 

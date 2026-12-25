@@ -16,7 +16,7 @@ use crate::api::annotated;
 use crate::api::middleware::auth::require_auth;
 use crate::db;
 use crate::error::AppError;
-use crate::services::access::Caller;
+use crate::services::access::{Caller, SHARED_DIR};
 use crate::services::activity::{self, Action};
 use crate::state::AppState;
 
@@ -294,10 +294,12 @@ pub(crate) async fn list_tagged(
     Extension(caller): Extension<Caller>,
 ) -> Result<Json<TaggedResponse>, AppError> {
     // Filtered in the query, so that other users' rows are not even read.
-    let (condition, values) = caller.scope.sql_condition("path");
+    let (condition, mut values) = caller.scope.sql_condition("path");
+    // The condition covers what is inside the shared folder, not the folder.
+    values.push(SHARED_DIR.to_string());
     let rows = db::interact(&state.db, move |conn| {
         let mut stmt = conn.prepare(&format!(
-            "SELECT path, tag_id FROM tagged WHERE trash_id = 0 AND {condition} \
+            "SELECT path, tag_id FROM tagged WHERE trash_id = 0 AND ({condition} OR path = ?) \
              ORDER BY path, tag_id"
         ))?;
         let rows = stmt

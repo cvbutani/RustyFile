@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useMemo, useRef } from 'react'
+import { useState, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { useLocation } from 'react-router'
 import { Xmark } from 'iconoir-react'
 import { api } from '../api/client'
@@ -155,16 +155,22 @@ export default function BrowserPage() {
     }
   }, [currentPath, createDir])
 
-  const rerunSearch = search.rerun
+  // An action may call `refresh` long after it was picked, by which time the
+  // folder or the search can have changed: read both at call time.
+  const refreshRef = useRef({ refresh, rerunSearch: search.rerun })
+  useLayoutEffect(() => {
+    refreshRef.current = { refresh, rerunSearch: search.rerun }
+  }, [refresh, search.rerun])
+
   const actionContext = useMemo<ActionContext>(() => ({
     refresh: async () => {
-      rerunSearch()
-      await refresh(undefined, true)
+      refreshRef.current.rerunSearch()
+      await refreshRef.current.refresh(undefined, true)
     },
     reportError: setActionError,
     reportNotice: setActionNotice,
     clearSelection,
-  }), [refresh, rerunSearch, clearSelection])
+  }), [clearSelection])
 
   return (
     <FileActionsProvider ctx={actionContext} viewKey={currentPath}>

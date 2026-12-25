@@ -33,7 +33,7 @@ export function useBrowserSearch(currentPath: string) {
 
   /** Run the shown search again, after something it lists has changed. */
   const rerun = useCallback(() => {
-    if (isActive) search({ q: query, scope, type, path: currentPath || undefined })
+    if (isActive) search({ q: query, scope, type, path: currentPath || undefined }, { silent: true })
   }, [isActive, search, query, scope, type, currentPath])
 
   const close = useCallback(() => {

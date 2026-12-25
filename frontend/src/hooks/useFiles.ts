@@ -9,24 +9,30 @@ export function useFiles(path: string) {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const mountedRef = useRef(true)
+  // The folder being shown, so that work started for an earlier one is dropped.
+  // Declared before the fetching effect, which must see the new value.
+  const pathRef = useRef(path)
+  useEffect(() => {
+    pathRef.current = path
+  }, [path])
 
   const fetchListing = useCallback(async (signal?: AbortSignal, silent = false) => {
-    if (!mountedRef.current) return
+    if (!mountedRef.current || pathRef.current !== path) return
     if (!silent) {
       setLoading(true)
       setError(null)
     }
     try {
       const res = await api.get<DirListing>(`/api/fs/${encodeFsPath(path)}`, signal)
-      if (mountedRef.current) setListing(res)
+      if (mountedRef.current && pathRef.current === path) setListing(res)
     } catch (e: unknown) {
       if (e instanceof DOMException && e.name === 'AbortError') return
-      if (mountedRef.current) {
+      if (mountedRef.current && pathRef.current === path) {
         const message = e instanceof Error ? e.message : 'Failed to load'
         setError(message)
       }
     } finally {
-      if (mountedRef.current) setLoading(false)
+      if (mountedRef.current && pathRef.current === path) setLoading(false)
     }
   }, [path])
 

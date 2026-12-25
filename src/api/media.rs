@@ -52,6 +52,7 @@ pub(crate) async fn sign_media(
     if path.is_empty() {
         return Err(AppError::BadRequest("path must not be empty".into()));
     }
+    crate::services::file_ops::reject_parent_segments(path)?;
 
     let now = now_unix();
     let ttl = clamp_ttl(query.ttl_secs);

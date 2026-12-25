@@ -1,6 +1,6 @@
 #[cfg(feature = "embed-frontend")]
 use axum::http::header;
-use axum::http::{StatusCode, Uri};
+use axum::http::{Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 
 #[cfg(feature = "embed-frontend")]
@@ -16,7 +16,17 @@ mod embedded {
     #[folder = "frontend/dist"]
     struct Assets;
 
-    pub async fn static_handler(uri: Uri) -> Response {
+    pub async fn static_handler(method: Method, uri: Uri) -> Response {
+        // A write answered with the SPA page would look like it succeeded, e.g.
+        // to a sync client on `/dav` while WebDAV is off.
+        if method != Method::GET && method != Method::HEAD {
+            return (
+                StatusCode::METHOD_NOT_ALLOWED,
+                [(header::ALLOW, "GET, HEAD")],
+            )
+                .into_response();
+        }
+
         let path = uri.path().trim_start_matches('/');
 
         if path.is_empty() {
@@ -86,7 +96,7 @@ mod embedded {
 mod embedded {
     use super::*;
 
-    pub async fn static_handler(_uri: Uri) -> Response {
+    pub async fn static_handler(_method: Method, _uri: Uri) -> Response {
         (
             StatusCode::NOT_FOUND,
             "Frontend not embedded. Build with: cd frontend && pnpm build && cd .. && cargo build",

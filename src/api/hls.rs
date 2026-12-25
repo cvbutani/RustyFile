@@ -172,6 +172,9 @@ pub(crate) async fn segment(
         _ => None,
     };
     let auth = authorize_media_request(&state, &headers, signed.as_ref()).await?;
+    if let Some(path) = signed_path {
+        file_ops::reject_parent_segments(path)?;
+    }
     let signed_exp = signed.as_ref().map(|s| s.exp);
 
     let index_str = index_raw.strip_suffix(".ts").unwrap_or(&index_raw);

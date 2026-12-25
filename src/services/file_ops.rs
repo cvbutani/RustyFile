@@ -188,6 +188,17 @@ impl FileEntry {
     }
 }
 
+/// Refuses a `..` segment in a `/`-separated path. Dropping it instead would act
+/// on a different item than the one named. Names such as `a..b` are fine.
+pub(crate) fn reject_parent_segments(path: &str) -> Result<(), AppError> {
+    if path.split('/').any(|segment| segment == "..") {
+        return Err(AppError::BadRequest(
+            "Invalid path: '..' is not allowed".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn safe_resolve(canonical_root: &Path, user_path: &str) -> Result<PathBuf, AppError> {
     if user_path.as_bytes().contains(&0) {
         return Err(AppError::BadRequest(
@@ -202,8 +213,9 @@ pub(crate) fn safe_resolve(canonical_root: &Path, user_path: &str) -> Result<Pat
     }
 
     reject_windows_aliases(user_path)?;
+    reject_parent_segments(user_path)?;
 
-    // Drop RootDir/CurDir/ParentDir/Prefix to prevent traversal.
+    // Drop RootDir/CurDir/Prefix so the path stays relative.
     let mut relative = PathBuf::new();
     for component in Path::new(user_path).components() {
         if let Component::Normal(seg) = component {
@@ -659,16 +671,16 @@ mod tests {
     }
 
     #[test]
-    fn traversal_components_are_stripped() {
+    fn parent_segments_are_rejected() {
         let (_dir, root) = temp_root();
 
-        for attempt in ["../../etc/passwd", "a/../../b", "/etc/passwd", "./../x"] {
-            let resolved = safe_resolve(&root, attempt).unwrap();
-            assert!(
-                resolved.starts_with(&root),
-                "{attempt} escaped root: {}",
-                resolved.display()
-            );
+        for attempt in ["..", "../../etc/passwd", "a/../../b", "a/..", "./../x"] {
+            let err = safe_resolve(&root, attempt).unwrap_err();
+            assert!(matches!(err, AppError::BadRequest(_)), "{attempt}");
+        }
+        for name in ["a..b", "..a", "/etc/passwd"] {
+            let resolved = safe_resolve(&root, name).unwrap();
+            assert!(resolved.starts_with(&root), "{name}");
         }
     }
 

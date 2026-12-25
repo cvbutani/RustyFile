@@ -34,7 +34,7 @@ Most self-hosted file browsers are written in Go or PHP. RustyDrive takes a diff
 - **File browsing** -- navigate directories, view metadata, sort by name/size/date/type, cursor pagination for large directories
 - **Resumable uploads** -- TUS 1.0.0 protocol with drag-and-drop, progress tracking, chunk checksums (`sha256`), and automatic cleanup of expired uploads
 - **Search** -- SQLite FTS5 full-text search over file names and contents, including extracted text from PDF, DOCX, PPTX and XLSX, with filters (type, size, date range, path scope)
-- **Video streaming** -- HLS adaptive streaming with on-the-fly transcoding, plus direct MP4/WebM via HTTP Range requests
+- **Video streaming** -- HLS streaming with on-the-fly transcoding (one quality), plus direct MP4/WebM via HTTP Range requests
 - **Thumbnails** -- on-demand JPEG thumbnails at 64/128/256/300/512 px for images (PNG, JPEG, WebP) with disk caching
 - **In-browser text editing** -- edit code and config files, saved atomically
 - **Personal API tokens** -- long-lived, revocable bearer tokens for mobile and third-party clients (stored hashed)
@@ -48,7 +48,9 @@ Most self-hosted file browsers are written in Go or PHP. RustyDrive takes a diff
 - **Favorites + Recent** -- server-side starred paths and a recent-files feed
 - **Two-factor authentication** -- TOTP with one-time recovery codes, plus password change
 - **Conditional writes** -- `If-Match` / `If-None-Match` with ETags prevent silent overwrites from multiple devices
-- **Archive tools** -- stream a selection as ZIP, extract ZIP/TAR.GZ on the server
+- **Archive tools** -- stream a selection as ZIP, extract ZIP/TAR.GZ/TGZ on the server
+- **Bulk operations** -- copy, move, delete and restore many items in one request
+- **WebDAV** -- mount the drive from Windows, macOS or rclone ([details](#webdav))
 - **OpenAPI contract** -- machine-readable spec at `/api/openapi.json`, guarded by a snapshot test
 - **Authentication** -- JWT (HS256) + Argon2id password hashing, HttpOnly cookie and Bearer token support
 - **File watching** -- filesystem changes update the search index, invalidate directory caches, feed SSE events and the change journal
@@ -63,58 +65,61 @@ Most self-hosted file browsers are written in Go or PHP. RustyDrive takes a diff
 
 ## Quick Start
 
-### Binary
-
-```bash
-curl -fsSL https://github.com/cvbutani/RustyFile/releases/latest/download/rustydrive-linux-amd64.tar.gz | tar xz
-./rustydrive --root ./my-files --port 8080
-# Visit http://localhost:8080 to create the first admin account
-```
-
-### Docker
-
-```bash
-docker run -d \
-  -p 3060:3060 \
-  -v /path/to/your/files:/data \
-  -v rustyfile_data:/config \
-  ghcr.io/cvbutani/rustyfile:latest
-# Visit http://localhost:3060
-```
-
-The container runs as UID 1000. A host directory mounted at `/data` or `/config` must be writable by that user (`sudo chown -R 1000:1000 /path/to/your/files`); create it first, or Docker creates it owned by root. Named volumes need no setup.
-
-The auth cookie is `Secure` by default. To sign in over plain HTTP from another machine, set `-e RUSTYDRIVE_SECURE_COOKIE=false`, or put a TLS reverse proxy in front.
+No release or container image has been published for this repository yet, so build from source. Pushing a `v*.*.*` tag runs the release workflow, which builds Linux archives and a container image.
 
 ### Docker Compose
 
-```yaml
-services:
-  rustyfile:
-    image: ghcr.io/cvbutani/rustyfile:latest
-    ports:
-      - "3060:3060"
-    volumes:
-      - ./files:/data
-      - rustyfile_data:/config
-    restart: unless-stopped
-
-volumes:
-  rustyfile_data:
+```bash
+git clone https://github.com/cvbutani/RustyFile.git
+cd RustyFile
+mkdir files
+docker compose up -d --build
+# Visit http://localhost:3060 to create the first admin account
 ```
 
+The files in `./files` are served, and the database is kept in the `rustyfile_data` volume. The container runs as UID 1000, so `./files` must be writable by that user (`sudo chown -R 1000:1000 files`).
+
 ### From Source
+
+Needs Rust (the version in `rust-toolchain.toml` is installed by `rustup`), Node 22+ and pnpm (`corepack enable`).
 
 ```bash
 git clone https://github.com/cvbutani/RustyFile.git
 cd RustyFile
 make build
-./target/release/rustydrive --root ./test-data --port 8080
+./target/release/rustydrive --root ./my-files --port 8080
+# Visit http://localhost:8080 to create the first admin account
 ```
+
+Without `make`, for example on Windows:
+
+```powershell
+cd frontend
+pnpm install
+pnpm run build
+cd ..
+cargo build --release
+.\target\release\rustydrive.exe --root .\my-files --port 8080
+```
+
+A binary built this way uses these programs from the host, each optional: `ffmpeg` for HLS streaming and video thumbnails, `tesseract` and `pdftoppm` for OCR. The Docker image includes them.
+
+### First run
+
+- **Create the admin within 5 minutes** of the first start (`--setup-timeout-minutes`). The deadline survives restarts.
+- **Signing in over plain HTTP from another machine** needs `RUSTYDRIVE_SECURE_COOKIE=false`, because the auth cookie is `Secure` by default. With Compose, add it under `environment`. A TLS reverse proxy is the safer choice.
+
+If the setup window has expired, stop the server, clear the stored deadline and start it again:
+
+```bash
+sqlite3 ./rustyfile-data/rustyfile.db "DELETE FROM settings WHERE key = 'setup_deadline';"
+```
+
+On a new Docker install, which has no accounts or history to lose, `docker compose down -v` followed by `docker compose up -d` does the same. `-v` deletes the database volume, so do not use it on an install that is in use.
 
 ## Mobile / API Clients
 
-RustyDrive is designed to back a custom mobile app (the reference client is Kotlin Multiplatform).
+RustyDrive is designed to back mobile and third-party apps. The reference client, for Android and iOS, is [rustyfile-mobile](https://github.com/cvbutani/rustyfile-mobile) (Kotlin Multiplatform).
 
 1. Open the web UI and go to **Settings → API Tokens**, create a token and copy it (it is shown once).
 2. Send it on every request: `Authorization: Bearer rf_…`.
@@ -301,6 +306,10 @@ Authenticate with `Authorization: Bearer <session-jwt-or-rf_token>` (or the web 
 | `PATCH` | `/api/fs/{path}` | Rename/move (`{"destination":"new/path"}`) |
 | `GET` | `/api/fs/download/{path}` | Download file (Range requests, ETag) |
 | `GET` | `/api/fs/download/{path}?inline=true` | View file inline in browser |
+| `GET` | `/api/media/sign?path=...` | Short-lived signed URL for a media player (`ttl_secs` 60-21600, default 300) |
+| `POST` | `/api/ops/copy` | Copy items (`{ paths, destination, conflict? }`; `conflict` is `fail`, `rename` or `replace`) |
+| `POST` | `/api/ops/move` | Move items (same body as copy) |
+| `POST` | `/api/ops/delete` | Delete items (`{ paths, permanent? }`) |
 
 Listing pagination: `GET /api/fs?limit=100&cursor=<next_cursor>`; responses include `next_cursor` and `total`.
 
@@ -315,9 +324,18 @@ Conditional writes: send `If-Match: <etag>` to overwrite only the version you la
 | `POST` | `/api/auth/2fa/setup` | Start TOTP setup (`{ password }`; returns secret + `otpauth://` URI) |
 | `POST` | `/api/auth/2fa/enable` | Confirm a code; returns recovery codes once and revokes API tokens |
 | `POST` | `/api/auth/2fa/disable` | Disable (password + TOTP or recovery code) |
+| `GET` | `/api/auth/me` | The signed-in user |
 | `GET` | `/api/tokens` | List API tokens (prefix only) |
 | `POST` | `/api/tokens` | Create a token (`{ name, password, expires_in_days? }`); plaintext returned once |
 | `DELETE` | `/api/tokens/{id}` | Revoke a token |
+
+#### Users and Activity
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET`, `POST` | `/api/users` | List or create users (admin, web session only) |
+| `PATCH`, `DELETE` | `/api/users/{id}` | Change or delete a user (`?delete_files=true` removes the files too) |
+| `GET` | `/api/activity` | Activity log (`before` and `limit` for paging) |
 
 #### Search, Sync & Organization
 
@@ -326,6 +344,8 @@ Conditional writes: send `If-Match: <etag>` to overwrite only the version you la
 | `GET` | `/api/fs/search?q=...` | Filename/content search |
 | `GET` | `/api/changes?since=<cursor>` | Delta-sync journal page |
 | `GET` | `/api/trash` | List trashed items |
+| `DELETE` | `/api/trash` | Empty the trash |
+| `POST` | `/api/trash/restore` | Restore several items (`{ ids, rename? }`) |
 | `POST` | `/api/trash/{id}/restore` | Restore (`?rename=true` on conflict) |
 | `DELETE` | `/api/trash/{id}` | Permanently delete a trashed item |
 | `GET` | `/api/versions?path=...` | Version history of a path |
@@ -383,7 +403,7 @@ Upload metadata is base64-encoded in the `Upload-Metadata` header with `filename
 |--------|------|-------------|
 | `POST` | `/api/archive/download` | Stream selected paths as ZIP (`{"paths": [...]}`) |
 | `GET` | `/api/archive/download?path=...` | Stream one path as ZIP |
-| `POST` | `/api/archive/extract` | Extract a ZIP/TAR.GZ on the server |
+| `POST` | `/api/archive/extract` | Extract a ZIP/TAR.GZ/TGZ on the server |
 
 #### Events
 
@@ -401,7 +421,7 @@ curl -H "Authorization: Bearer $TOKEN" -H "Range: bytes=1000000-" \
   http://localhost:8080/api/fs/download/video.mp4
 ```
 
-For adaptive streaming, the HLS endpoints transcode video into segments on demand (requires `ffmpeg` on the host).
+For HLS playback, the endpoints transcode video into segments on demand (requires `ffmpeg` on the host).
 
 ### Authentication Flow
 
@@ -431,65 +451,65 @@ All errors return `{ "error": "message" }`.
 | 409 | Resource already exists |
 | 410 | Setup timeout elapsed |
 | 412 | Precondition failed (`If-Match` / `If-None-Match`) |
+| 423 | Locked by a WebDAV client (WebDAV only) |
+| 428 | First-run setup is required |
+| 429 | Too many requests |
 | 460 | TUS checksum mismatch |
 | 500 | Server error |
+| 501 | Not implemented |
+| 507 | Storage quota exceeded |
 
 ## Architecture
 
 ```
 src/
-  main.rs                  -- config, logging, DB, background tasks, server startup
+  main.rs                  -- config, logging, DB, background tasks, startup
+  server.rs                -- HTTP serving loop with header read timeout
   lib.rs                   -- library root
   config.rs                -- layered config (Figment + Clap)
   error.rs                 -- AppError -> HTTP response mapping
-  state.rs                 -- shared state (DB pool, config, JWT secret, rate limiter, caches)
+  state.rs                 -- shared state (DB pool, config, secrets, limiters, caches)
   frontend.rs              -- SPA static file serving (rust-embed)
   api/
     mod.rs                 -- router assembly, middleware stack, CORS
-    health.rs              -- health check
-    setup.rs               -- first-run onboarding
-    auth.rs                -- JWT login/logout/refresh, password change, TOTP 2FA
-    tokens.rs              -- personal API token management
-    files.rs               -- file CRUD (browse, edit, create, delete, rename)
-    download.rs            -- streaming downloads + Range requests + ETag
-    search.rs              -- filename/content search endpoint
-    changes.rs             -- delta-sync change feed
-    trash.rs               -- trash list/restore/purge
-    versions.rs            -- version history list/download/restore
+    health.rs, setup.rs    -- health check, first-run onboarding
+    auth.rs, tokens.rs     -- sign-in, password, TOTP 2FA, API tokens
+    users.rs, activity.rs  -- user administration, activity feed
+    files.rs, download.rs  -- file CRUD, downloads with Range + ETag
+    ops.rs, archive.rs     -- bulk copy/move/delete, ZIP and extraction
+    tus.rs                 -- TUS 1.0.0 resumable uploads
+    search.rs, changes.rs  -- search, delta-sync feed
+    trash.rs, versions.rs  -- trash and version history
     favorites.rs           -- favorites + recent
-    system.rs              -- storage statistics
-    tus.rs                 -- TUS 1.0.0 resumable upload protocol
-    hls.rs                 -- HLS video streaming (playlist + segments)
-    thumbs.rs              -- thumbnail generation endpoint
-    archive.rs             -- ZIP download and extraction
-    events.rs              -- SSE filesystem events
-    openapi.rs             -- OpenAPI document
-    middleware/
-      mod.rs               -- middleware registry
-      auth.rs              -- JWT / API-token validation
-      csrf.rs              -- same-origin enforcement
-      rate_limit.rs       -- per-IP throttling
-  db/
-    mod.rs                 -- SQLite pool, migrations, interact() helper
-    user_repo.rs           -- users, 2FA state, recovery codes
-    token_repo.rs          -- API tokens
-    trash_repo.rs          -- trashed items
-    version_repo.rs        -- version history metadata
+    tags.rs, comments.rs   -- tags and comments (access check in annotated.rs)
+    shares.rs              -- managing share links
+    public_shares.rs       -- what a share link opens, without sign-in
+    hls.rs, thumbs.rs      -- video streaming, thumbnails
+    media.rs               -- signed media URLs
+    dav.rs, dav/           -- WebDAV, locks, XML parsing
+    system.rs, backups.rs  -- storage statistics, database snapshots
+    events.rs, openapi.rs  -- SSE events, OpenAPI document
+    middleware/            -- authentication, CSRF, rate limiting
+  db/                      -- SQLite pool, migrations, user, session, token, trash and version queries
   services/
-    mod.rs                 -- service registry
-    file_ops.rs            -- path resolution, dir listing, atomic writes
-    cache.rs               -- Moka LRU directory listing cache with TTL
-    search_index.rs        -- SQLite indexed filename/content search
+    access.rs              -- decides which files a user may touch
+    file_ops.rs, ops.rs    -- path resolution, listings, atomic and bulk writes
+    search_index.rs        -- filename and content search
+    extract.rs, ocr.rs     -- text from documents, images and scans
     change_log.rs          -- persisted change journal
-    extract.rs             -- PDF/OOXML text extraction
-    thumbnail.rs           -- image thumbnails with disk caching
-    transcoder.rs          -- FFmpeg-based HLS transcoding
-    trash.rs               -- trash payload moves/restores/retention
-    versions.rs            -- version snapshots/retention
     watcher.rs             -- debounced filesystem watcher
-    archive.rs             -- ZIP/TAR helpers
+    activity.rs            -- activity log
+    annotations.rs         -- tags and comments following their items
+    shares.rs              -- stored share links
+    backup.rs              -- database snapshots and restore
+    trash.rs, versions.rs  -- trash moves, snapshots, retention
+    thumbnail.rs           -- image and video thumbnails
+    transcoder.rs          -- FFmpeg HLS transcoding
+    media_sign.rs          -- URL signatures
+    cache.rs, archive.rs   -- listing cache, ZIP/TAR helpers
 
 frontend/                  -- React 19 + TypeScript + Vite + Tailwind CSS SPA
+migrations/                -- SQL schema migrations
 ```
 
 ### Tech Stack
@@ -557,6 +577,9 @@ server {
     listen 443 ssl;
     server_name files.example.com;
 
+    ssl_certificate     /etc/ssl/certs/files.example.com.pem;
+    ssl_certificate_key /etc/ssl/private/files.example.com.key;
+
     client_max_body_size 10G;
 
     location / {
@@ -573,15 +596,15 @@ server {
 ### Production Checklist
 
 - [ ] Set a strong admin password on first run
-- [ ] Configure TLS (directly or via reverse proxy)
+- [ ] Put a TLS reverse proxy in front (the server does not provide TLS)
 - [ ] Set `RUSTYDRIVE_ROOT` to the directory you want to serve
 - [ ] Ensure `RUSTYDRIVE_DATA_DIR` is on persistent storage (DB, trash, versions)
 - [ ] Set `RUSTYDRIVE_TRUSTED_PROXIES` to your reverse proxy IPs
-- [ ] Set `RUSTYDRIVE_CORS_ORIGINS` to your domain
+- [ ] Leave `RUSTYDRIVE_CORS_ORIGINS` at `same-origin` unless a web app on another origin calls the API
 - [ ] Set `log_level` to `warn` for reduced noise
 - [ ] Set `log_format` to `json` for log aggregation
 - [ ] Create API tokens for each mobile device and enable 2FA on the web account
 
 ## License
 
-MIT
+MIT. RustyDrive began as a fork of [zaakirio/RustyFile](https://github.com/zaakirio/RustyFile).

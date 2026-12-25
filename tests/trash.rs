@@ -178,7 +178,7 @@ async fn expired_trash_is_purged() {
     .expect("interact failed")
     .expect("update failed");
 
-    let purged = rustyfile::services::trash::purge_expired(
+    let purged = rustydrive::services::trash::purge_expired(
         &app.db,
         &app.data_dir.path().to_string_lossy(),
         &app.root_dir.path().canonicalize().unwrap(),
@@ -285,7 +285,7 @@ async fn expired_purge_keeps_history_of_a_live_file() {
     assert_eq!(rename.status(), 200);
 
     // A cutoff in the future expires every entry.
-    let purged = rustyfile::services::trash::purge_expired(
+    let purged = rustydrive::services::trash::purge_expired(
         &app.db,
         &app.data_dir.path().to_string_lossy(),
         &app.root_dir.path().canonicalize().unwrap(),

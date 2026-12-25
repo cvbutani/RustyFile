@@ -51,7 +51,7 @@ impl Modify for SecurityAddon {
 #[derive(OpenApi)]
 #[openapi(
     info(
-        title = "RustyFile API",
+        title = "RustyDrive API",
         version = env!("CARGO_PKG_VERSION"),
         description = "Self-hosted file drive. Each user has a private folder and everyone shares one. \
                        Authenticate protected requests with \

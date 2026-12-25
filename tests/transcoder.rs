@@ -1,6 +1,6 @@
 //! ffmpeg integration. Skipped when ffmpeg is not installed.
 
-use rustyfile::services::transcoder::{HlsTranscoder, VideoTranscoder};
+use rustydrive::services::transcoder::{HlsTranscoder, VideoTranscoder};
 
 fn make_video(path: &std::path::Path) -> bool {
     std::process::Command::new("ffmpeg")

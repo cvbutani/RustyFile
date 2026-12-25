@@ -380,7 +380,7 @@ fn challenge(dav: &Dav, headers: &HeaderMap, peer: SocketAddr) -> Response {
     }
     (
         StatusCode::UNAUTHORIZED,
-        [(header::WWW_AUTHENTICATE, "Basic realm=\"RustyFile\"")],
+        [(header::WWW_AUTHENTICATE, "Basic realm=\"RustyDrive\"")],
     )
         .into_response()
 }

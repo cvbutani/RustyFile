@@ -35,7 +35,7 @@ fn internal_pdf_worker_runs_and_caps_output() {
     let dir = tempfile::tempdir().unwrap();
     let pdf = dir.path().join("doc.pdf");
     std::fs::write(&pdf, build_pdf("Hello worker PDF")).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_rustyfile"))
+    let out = Command::new(env!("CARGO_BIN_EXE_rustydrive"))
         .arg("--internal-extract-pdf")
         .arg(&pdf)
         .output()

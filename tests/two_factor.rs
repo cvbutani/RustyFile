@@ -14,7 +14,7 @@ fn totp_code_offset(secret: &str, offset_steps: i64) -> String {
         1,
         30,
         Secret::Encoded(secret.to_string()).to_bytes().unwrap(),
-        Some("RustyFile".into()),
+        Some("RustyDrive".into()),
         "admin".into(),
     )
     .unwrap();

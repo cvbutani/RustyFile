@@ -1,7 +1,7 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "RustyFile API",
+    "title": "RustyDrive API",
     "description": "Self-hosted file drive. Each user has a private folder and everyone shares one. Authenticate protected requests with `Authorization: Bearer <session-jwt-or-api-token>`. API tokens are created in the web UI (Settings) and are the recommended credential for mobile clients.",
     "license": {
       "name": ""

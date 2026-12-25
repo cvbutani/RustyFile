@@ -43,7 +43,7 @@ const EXPECTED_ROUTES: &[(&str, &[&str])] = &[
 
 #[test]
 fn every_route_is_documented() {
-    let doc = rustyfile::api::openapi::ApiDoc::openapi();
+    let doc = rustydrive::api::openapi::ApiDoc::openapi();
     let value = serde_json::to_value(&doc).expect("OpenAPI document serializes");
     let paths = value["paths"]
         .as_object()
@@ -64,7 +64,7 @@ fn every_route_is_documented() {
 
 #[test]
 fn openapi_snapshot_is_current() {
-    let spec = rustyfile::api::openapi::ApiDoc::openapi();
+    let spec = rustydrive::api::openapi::ApiDoc::openapi();
     let json = serde_json::to_string_pretty(&spec).expect("OpenAPI document serializes");
     let committed = include_str!("fixtures/openapi.json");
 
@@ -80,7 +80,7 @@ fn openapi_snapshot_is_current() {
 #[test]
 #[ignore = "writes docs/openapi.json; run explicitly to regenerate"]
 fn openapi_write_snapshot() {
-    let spec = rustyfile::api::openapi::ApiDoc::openapi();
+    let spec = rustydrive::api::openapi::ApiDoc::openapi();
     let json = serde_json::to_string_pretty(&spec).expect("OpenAPI document serializes");
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")

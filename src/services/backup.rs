@@ -231,13 +231,13 @@ fn check_snapshot(path: &Path) -> anyhow::Result<()> {
             [],
             |row| row.get(0),
         )
-        .context("not a RustyFile database")?;
+        .context("not a RustyDrive database")?;
     anyhow::ensure!(
         version <= crate::db::SCHEMA_VERSION,
-        "the snapshot is from a newer RustyFile (schema {version})"
+        "the snapshot is from a newer RustyDrive (schema {version})"
     );
     conn.query_row("SELECT COUNT(*) FROM users", [], |_| Ok(()))
-        .context("not a RustyFile database")?;
+        .context("not a RustyDrive database")?;
     Ok(())
 }
 

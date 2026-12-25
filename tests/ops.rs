@@ -544,7 +544,7 @@ async fn a_replaced_file_outlives_the_history_moved_onto_it() {
     .await;
     assert_eq!(statuses(&results), [200]);
     let data_dir = app.data_dir.path().to_str().unwrap();
-    rustyfile::services::versions::prune(&app.db, data_dir, 10, 0)
+    rustydrive::services::versions::prune(&app.db, data_dir, 10, 0)
         .await
         .unwrap();
 

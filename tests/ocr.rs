@@ -4,11 +4,11 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::sync::Arc;
 
-use rustyfile::config::AppConfig;
-use rustyfile::db::{create_pool, run_migrations};
-use rustyfile::services::ocr::OcrWorker;
-use rustyfile::services::search_index::{SearchIndexer, SearchQuery, SearchScope};
-use rustyfile::services::SearchIndex;
+use rustydrive::config::AppConfig;
+use rustydrive::db::{create_pool, run_migrations};
+use rustydrive::services::ocr::OcrWorker;
+use rustydrive::services::search_index::{SearchIndexer, SearchQuery, SearchScope};
+use rustydrive::services::SearchIndex;
 use tempfile::TempDir;
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nnot really";
@@ -87,7 +87,7 @@ async fn found(indexer: &SearchIndexer, term: &str) -> Vec<String> {
         limit: 50,
         offset: 0,
     };
-    let scope = rustyfile::services::access::Scope::new("", "Shared".into());
+    let scope = rustydrive::services::access::Scope::new("", "Shared".into());
     let results = indexer.search(query, &scope).await.unwrap().results;
     let mut paths: Vec<String> = results.into_iter().map(|hit| hit.entry.path).collect();
     paths.sort();

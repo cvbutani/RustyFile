@@ -477,7 +477,7 @@ async fn refresh(
 
 // ── Password and two-factor authentication ────────────────────────────────
 
-const TOTP_ISSUER: &str = "RustyFile";
+const TOTP_ISSUER: &str = "RustyDrive";
 const RECOVERY_CODE_COUNT: usize = 8;
 
 fn require_jwt(principal: &Principal) -> Result<(), AppError> {

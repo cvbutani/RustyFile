@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.png" alt="RustyFile" width="500" />
+  <img src="assets/banner.png" alt="RustyDrive" width="500" />
 </p>
 
 <p align="center">A fast, lightweight, self-hosted personal file drive built in Rust.</p>
@@ -9,13 +9,13 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" /></a>
 </p>
 
-## Why RustyFile?
+## Why RustyDrive?
 
-Most self-hosted file browsers are written in Go or PHP. RustyFile takes a different approach -- Rust's zero-cost abstractions, no garbage collector, and a single static binary that starts in milliseconds and idles at ~15 MB.
+Most self-hosted file browsers are written in Go or PHP. RustyDrive takes a different approach -- Rust's zero-cost abstractions, no garbage collector, and a single static binary that starts in milliseconds and idles at ~15 MB.
 
 ### How It Compares
 
-| | RustyFile | [FileBrowser](https://github.com/filebrowser/filebrowser) | [Filestash](https://github.com/mickael-kerjean/filestash) | [Nextcloud](https://nextcloud.com) |
+| | RustyDrive | [FileBrowser](https://github.com/filebrowser/filebrowser) | [Filestash](https://github.com/mickael-kerjean/filestash) | [Nextcloud](https://nextcloud.com) |
 |---|---|---|---|---|
 | **Language** | Rust | Go | Go | PHP |
 | **Memory baseline** | ~15 MB | Not documented | 128-512 MB | 512 MB+ |
@@ -25,9 +25,9 @@ Most self-hosted file browsers are written in Go or PHP. RustyFile takes a diffe
 | **Storage backends** | Local filesystem | Local filesystem | 20+ (S3, FTP, WebDAV...) | Local + integrations |
 | **Project status** | Active | Maintenance-only | Active | Active |
 
-**Where RustyFile wins:** startup speed, memory footprint, and deployment simplicity. Drop a single binary on a Raspberry Pi or NAS and go.
+**Where RustyDrive wins:** startup speed, memory footprint, and deployment simplicity. Drop a single binary on a Raspberry Pi or NAS and go.
 
-**Where others win:** Filestash supports 20+ remote storage backends. Nextcloud is a full collaboration suite (calendar, contacts, document editing). If you need those, RustyFile isn't the right tool.
+**Where others win:** Filestash supports 20+ remote storage backends. Nextcloud is a full collaboration suite (calendar, contacts, document editing). If you need those, RustyDrive isn't the right tool.
 
 ## Features
 
@@ -66,8 +66,8 @@ Most self-hosted file browsers are written in Go or PHP. RustyFile takes a diffe
 ### Binary
 
 ```bash
-curl -fsSL https://github.com/cvbutani/RustyFile/releases/latest/download/rustyfile-linux-amd64.tar.gz | tar xz
-./rustyfile --root ./my-files --port 8080
+curl -fsSL https://github.com/cvbutani/RustyFile/releases/latest/download/rustydrive-linux-amd64.tar.gz | tar xz
+./rustydrive --root ./my-files --port 8080
 # Visit http://localhost:8080 to create the first admin account
 ```
 
@@ -84,7 +84,7 @@ docker run -d \
 
 The container runs as UID 1000. A host directory mounted at `/data` or `/config` must be writable by that user (`sudo chown -R 1000:1000 /path/to/your/files`); create it first, or Docker creates it owned by root. Named volumes need no setup.
 
-The auth cookie is `Secure` by default. To sign in over plain HTTP from another machine, set `-e RUSTYFILE_SECURE_COOKIE=false`, or put a TLS reverse proxy in front.
+The auth cookie is `Secure` by default. To sign in over plain HTTP from another machine, set `-e RUSTYDRIVE_SECURE_COOKIE=false`, or put a TLS reverse proxy in front.
 
 ### Docker Compose
 
@@ -109,12 +109,12 @@ volumes:
 git clone https://github.com/cvbutani/RustyFile.git
 cd RustyFile
 make build
-./target/release/rustyfile --root ./test-data --port 8080
+./target/release/rustydrive --root ./test-data --port 8080
 ```
 
 ## Mobile / API Clients
 
-RustyFile is designed to back a custom mobile app (the reference client is Kotlin Multiplatform).
+RustyDrive is designed to back a custom mobile app (the reference client is Kotlin Multiplatform).
 
 1. Open the web UI and go to **Settings → API Tokens**, create a token and copy it (it is shown once).
 2. Send it on every request: `Authorization: Bearer rf_…`.
@@ -126,11 +126,11 @@ API tokens can browse and modify files, but cannot mint or manage tokens, change
 
 ## WebDAV
 
-Set `RUSTYFILE_DAV_ENABLED=true` to mount the drive at `https://your-host/dav`.
+Set `RUSTYDRIVE_DAV_ENABLED=true` to mount the drive at `https://your-host/dav`.
 
 - **Sign-in:** Basic auth. The user name is ignored; the password is an API token (**Settings → API Tokens**). Your account password does not work.
 - **One token per device.** Tokens have no scopes: a WebDAV token can do everything an API token can. Revoke it to cut the device off.
-- **HTTPS is required.** Plain HTTP is accepted only from the same machine (`localhost`), or with `RUSTYFILE_DAV_ALLOW_INSECURE=true`, which sends the token unencrypted.
+- **HTTPS is required.** Plain HTTP is accepted only from the same machine (`localhost`), or with `RUSTYDRIVE_DAV_ALLOW_INSECURE=true`, which sends the token unencrypted.
 
 **Windows**
 
@@ -158,7 +158,7 @@ Modification times are not preserved. Use `--size-only` (misses edits that keep 
 - Editors that save by renaming the original to a backup carry its history and favorite over to the backup name.
 - `max_file_bytes` limits uploads. `max_upload_bytes` does not apply.
 
-Behind a reverse proxy, allow the WebDAV methods, raise the body limit, keep the original `Host` header including any port (on a port other than 443, use `$http_host` in nginx, not `$host`), set `X-Forwarded-Proto`, and list the proxy in `RUSTYFILE_TRUSTED_PROXIES`. The nginx example under [Deployment](#deployment) does the headers.
+Behind a reverse proxy, allow the WebDAV methods, raise the body limit, keep the original `Host` header including any port (on a port other than 443, use `$http_host` in nginx, not `$host`), set `X-Forwarded-Proto`, and list the proxy in `RUSTYDRIVE_TRUSTED_PROXIES`. The nginx example under [Deployment](#deployment) does the headers.
 
 ## Users
 
@@ -187,52 +187,54 @@ Create a link from the menu of a file or folder, and list or revoke links under 
 
 ## Configuration
 
-RustyFile uses layered configuration (highest priority wins):
+RustyDrive uses layered configuration (highest priority wins):
 
 ```
-CLI flags  >  Environment variables (RUSTYFILE_*)  >  config.toml  >  Defaults
+CLI flags  >  Environment variables (RUSTYDRIVE_*)  >  config.toml  >  Defaults
 ```
+
+RustyDrive was called RustyFile. Each `RUSTYFILE_*` variable is still read when its `RUSTYDRIVE_*` name is not set. File and folder names on disk, such as `rustyfile.db`, the `rustyfile-data` default and the `rustyfile_data` Docker volume, keep the old name, so existing data needs no changes. When you upgrade, the binary is now `rustydrive`.
 
 ### Options
 
 | Option | Env Var | Default | Description |
 |--------|---------|---------|-------------|
-| `--host` | `RUSTYFILE_HOST` | `0.0.0.0` | Listen address |
-| `--port` | `RUSTYFILE_PORT` | `8080` | Listen port |
-| `--root` | `RUSTYFILE_ROOT` | `./data` | Directory to serve |
-| `--data-dir` | `RUSTYFILE_DATA_DIR` | `./rustyfile-data` | Database & state directory |
-| `--cache-dir` | `RUSTYFILE_CACHE_DIR` | `<data-dir>/cache` | Cache directory (thumbnails, TUS temp files, HLS segments) |
-| `--log-level` | `RUSTYFILE_LOG_LEVEL` | `info` | Log level (trace/debug/info/warn/error) |
-| `--log-format` | `RUSTYFILE_LOG_FORMAT` | `pretty` | Log format (`json` or `pretty`) |
-| `--jwt-expiry-hours` | `RUSTYFILE_JWT_EXPIRY_HOURS` | `2` | JWT token lifetime |
-| `--min-password-length` | `RUSTYFILE_MIN_PASSWORD_LENGTH` | `10` | Minimum password length |
-| `--max-password-length` | `RUSTYFILE_MAX_PASSWORD_LENGTH` | `128` | Maximum password length (Argon2 DoS protection) |
-| `--max-upload-bytes` | `RUSTYFILE_MAX_UPLOAD_BYTES` | `52428800` | Max request body size (50 MB) |
-| `--max-file-bytes` | `RUSTYFILE_MAX_FILE_BYTES` | `0` | Max size of a whole uploaded file (0 = unlimited) |
-| `--max-listing-items` | `RUSTYFILE_MAX_LISTING_ITEMS` | `10000` | Max items in directory listing |
-| `--setup-timeout-minutes` | `RUSTYFILE_SETUP_TIMEOUT_MINUTES` | `5` | Setup wizard timeout |
-| `--tus-expiry-hours` | `RUSTYFILE_TUS_EXPIRY_HOURS` | `24` | Hours before incomplete uploads expire |
-| `--cors-origins` | `RUSTYFILE_CORS_ORIGINS` | `same-origin` | Allowed CORS origins (comma-separated) |
-| `--trusted-proxies` | `RUSTYFILE_TRUSTED_PROXIES` | `127.0.0.1` | Trusted proxy IPs whose appended rightmost X-Forwarded-For hop is trusted (comma-separated; `X-Real-IP` is ignored) |
-| `--secure-cookie` | `RUSTYFILE_SECURE_COOKIE` | `true` | Set Secure flag on auth cookies (disable for HTTP dev) |
-| `--blocked-upload-extensions` | `RUSTYFILE_BLOCKED_UPLOAD_EXTENSIONS` | *(empty)* | Blocked upload extensions (comma-separated, e.g. `.php,.sh,.exe`) |
-| `--api-rate-limit` | `RUSTYFILE_API_RATE_LIMIT` | `60` | Max requests per IP per minute for expensive endpoints (search, thumbs, HLS) |
-| `--api-token-expiry-days` | `RUSTYFILE_API_TOKEN_EXPIRY_DAYS` | `365` | Default lifetime for new API tokens (0 = never) |
-| `--session-max-age-hours` | `RUSTYFILE_SESSION_MAX_AGE_HOURS` | `720` | Longest a web session can be kept alive by refreshing (0 = no limit) |
-| `--changes-retention-days` | `RUSTYFILE_CHANGES_RETENTION_DAYS` | `30` | Days to keep the delta-sync change journal (0 = forever) |
-| `--trash-retention-days` | `RUSTYFILE_TRASH_RETENTION_DAYS` | `30` | Days to keep trashed items (0 = forever) |
-| `--activity-retention-days` | `RUSTYFILE_ACTIVITY_RETENTION_DAYS` | `90` | Days to keep the activity log (0 = forever) |
-| `--max-versions-per-file` | `RUSTYFILE_MAX_VERSIONS_PER_FILE` | `10` | Maximum versions kept per file (0 = unlimited) |
-| `--version-retention-days` | `RUSTYFILE_VERSION_RETENTION_DAYS` | `90` | Days to keep file versions (0 = forever) |
-| `--dav-enabled` | `RUSTYFILE_DAV_ENABLED` | `false` | Serve the root over WebDAV at `/dav` |
-| `--dav-allow-insecure` | `RUSTYFILE_DAV_ALLOW_INSECURE` | `false` | Accept WebDAV over plain HTTP from other machines |
-| `--ocr-enabled` | `RUSTYFILE_OCR_ENABLED` | `false` | Read text in images and scanned PDFs for content search |
-| `--ocr-languages` | `RUSTYFILE_OCR_LANGUAGES` | `eng` | Tesseract language codes, comma-separated |
-| `--ocr-max-file-bytes` | `RUSTYFILE_OCR_MAX_FILE_BYTES` | `20971520` | Largest file OCR reads (20 MB) |
-| `--ocr-max-pages` | `RUSTYFILE_OCR_MAX_PAGES` | `20` | Pages of a scanned PDF that are read |
-| `--ocr-timeout-secs` | `RUSTYFILE_OCR_TIMEOUT_SECS` | `120` | Time limit per file |
-| `--backup-interval-hours` | `RUSTYFILE_BACKUP_INTERVAL_HOURS` | `24` | Hours between database snapshots (0 = no schedule) |
-| `--backup-keep` | `RUSTYFILE_BACKUP_KEEP` | `7` | Snapshots to keep (0 = all) |
+| `--host` | `RUSTYDRIVE_HOST` | `0.0.0.0` | Listen address |
+| `--port` | `RUSTYDRIVE_PORT` | `8080` | Listen port |
+| `--root` | `RUSTYDRIVE_ROOT` | `./data` | Directory to serve |
+| `--data-dir` | `RUSTYDRIVE_DATA_DIR` | `./rustyfile-data` | Database & state directory |
+| `--cache-dir` | `RUSTYDRIVE_CACHE_DIR` | `<data-dir>/cache` | Cache directory (thumbnails, TUS temp files, HLS segments) |
+| `--log-level` | `RUSTYDRIVE_LOG_LEVEL` | `info` | Log level (trace/debug/info/warn/error) |
+| `--log-format` | `RUSTYDRIVE_LOG_FORMAT` | `pretty` | Log format (`json` or `pretty`) |
+| `--jwt-expiry-hours` | `RUSTYDRIVE_JWT_EXPIRY_HOURS` | `2` | JWT token lifetime |
+| `--min-password-length` | `RUSTYDRIVE_MIN_PASSWORD_LENGTH` | `10` | Minimum password length |
+| `--max-password-length` | `RUSTYDRIVE_MAX_PASSWORD_LENGTH` | `128` | Maximum password length (Argon2 DoS protection) |
+| `--max-upload-bytes` | `RUSTYDRIVE_MAX_UPLOAD_BYTES` | `52428800` | Max request body size (50 MB) |
+| `--max-file-bytes` | `RUSTYDRIVE_MAX_FILE_BYTES` | `0` | Max size of a whole uploaded file (0 = unlimited) |
+| `--max-listing-items` | `RUSTYDRIVE_MAX_LISTING_ITEMS` | `10000` | Max items in directory listing |
+| `--setup-timeout-minutes` | `RUSTYDRIVE_SETUP_TIMEOUT_MINUTES` | `5` | Setup wizard timeout |
+| `--tus-expiry-hours` | `RUSTYDRIVE_TUS_EXPIRY_HOURS` | `24` | Hours before incomplete uploads expire |
+| `--cors-origins` | `RUSTYDRIVE_CORS_ORIGINS` | `same-origin` | Allowed CORS origins (comma-separated) |
+| `--trusted-proxies` | `RUSTYDRIVE_TRUSTED_PROXIES` | `127.0.0.1` | Trusted proxy IPs whose appended rightmost X-Forwarded-For hop is trusted (comma-separated; `X-Real-IP` is ignored) |
+| `--secure-cookie` | `RUSTYDRIVE_SECURE_COOKIE` | `true` | Set Secure flag on auth cookies (disable for HTTP dev) |
+| `--blocked-upload-extensions` | `RUSTYDRIVE_BLOCKED_UPLOAD_EXTENSIONS` | *(empty)* | Blocked upload extensions (comma-separated, e.g. `.php,.sh,.exe`) |
+| `--api-rate-limit` | `RUSTYDRIVE_API_RATE_LIMIT` | `60` | Max requests per IP per minute for expensive endpoints (search, thumbs, HLS) |
+| `--api-token-expiry-days` | `RUSTYDRIVE_API_TOKEN_EXPIRY_DAYS` | `365` | Default lifetime for new API tokens (0 = never) |
+| `--session-max-age-hours` | `RUSTYDRIVE_SESSION_MAX_AGE_HOURS` | `720` | Longest a web session can be kept alive by refreshing (0 = no limit) |
+| `--changes-retention-days` | `RUSTYDRIVE_CHANGES_RETENTION_DAYS` | `30` | Days to keep the delta-sync change journal (0 = forever) |
+| `--trash-retention-days` | `RUSTYDRIVE_TRASH_RETENTION_DAYS` | `30` | Days to keep trashed items (0 = forever) |
+| `--activity-retention-days` | `RUSTYDRIVE_ACTIVITY_RETENTION_DAYS` | `90` | Days to keep the activity log (0 = forever) |
+| `--max-versions-per-file` | `RUSTYDRIVE_MAX_VERSIONS_PER_FILE` | `10` | Maximum versions kept per file (0 = unlimited) |
+| `--version-retention-days` | `RUSTYDRIVE_VERSION_RETENTION_DAYS` | `90` | Days to keep file versions (0 = forever) |
+| `--dav-enabled` | `RUSTYDRIVE_DAV_ENABLED` | `false` | Serve the root over WebDAV at `/dav` |
+| `--dav-allow-insecure` | `RUSTYDRIVE_DAV_ALLOW_INSECURE` | `false` | Accept WebDAV over plain HTTP from other machines |
+| `--ocr-enabled` | `RUSTYDRIVE_OCR_ENABLED` | `false` | Read text in images and scanned PDFs for content search |
+| `--ocr-languages` | `RUSTYDRIVE_OCR_LANGUAGES` | `eng` | Tesseract language codes, comma-separated |
+| `--ocr-max-file-bytes` | `RUSTYDRIVE_OCR_MAX_FILE_BYTES` | `20971520` | Largest file OCR reads (20 MB) |
+| `--ocr-max-pages` | `RUSTYDRIVE_OCR_MAX_PAGES` | `20` | Pages of a scanned PDF that are read |
+| `--ocr-timeout-secs` | `RUSTYDRIVE_OCR_TIMEOUT_SECS` | `120` | Time limit per file |
+| `--backup-interval-hours` | `RUSTYDRIVE_BACKUP_INTERVAL_HOURS` | `24` | Hours between database snapshots (0 = no schedule) |
+| `--backup-keep` | `RUSTYDRIVE_BACKUP_KEEP` | `7` | Snapshots to keep (0 = all) |
 
 See [`config.toml.example`](config.toml.example) for a full example.
 
@@ -254,7 +256,7 @@ Snapshots are written to `<data-dir>/backups`, readable only by the service user
 To restore, stop the server, then run `restore` with the same data directory settings:
 
 ```bash
-rustyfile restore rustyfile-20260101T030000000Z.db
+rustydrive restore rustyfile-20260101T030000000Z.db
 # Docker Compose
 docker compose stop rustyfile
 docker compose run --rm rustyfile restore rustyfile-20260101T030000000Z.db
@@ -572,10 +574,10 @@ server {
 
 - [ ] Set a strong admin password on first run
 - [ ] Configure TLS (directly or via reverse proxy)
-- [ ] Set `RUSTYFILE_ROOT` to the directory you want to serve
-- [ ] Ensure `RUSTYFILE_DATA_DIR` is on persistent storage (DB, trash, versions)
-- [ ] Set `RUSTYFILE_TRUSTED_PROXIES` to your reverse proxy IPs
-- [ ] Set `RUSTYFILE_CORS_ORIGINS` to your domain
+- [ ] Set `RUSTYDRIVE_ROOT` to the directory you want to serve
+- [ ] Ensure `RUSTYDRIVE_DATA_DIR` is on persistent storage (DB, trash, versions)
+- [ ] Set `RUSTYDRIVE_TRUSTED_PROXIES` to your reverse proxy IPs
+- [ ] Set `RUSTYDRIVE_CORS_ORIGINS` to your domain
 - [ ] Set `log_level` to `warn` for reduced noise
 - [ ] Set `log_format` to `json` for log aggregation
 - [ ] Create API tokens for each mobile device and enable 2FA on the web account

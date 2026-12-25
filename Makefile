@@ -23,11 +23,11 @@ lint:
 
 # Build Docker image locally.
 docker:
-	docker buildx build -t rustyfile:latest .
+	docker buildx build -t rustydrive:latest .
 
 # Build multi-arch Docker image.
 docker-multi:
-	docker buildx build --platform linux/amd64,linux/arm64 -t rustyfile:latest .
+	docker buildx build --platform linux/amd64,linux/arm64 -t rustydrive:latest .
 
 # Remove all build artifacts.
 clean:

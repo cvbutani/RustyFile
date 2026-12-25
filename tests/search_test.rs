@@ -1,7 +1,7 @@
 mod helpers;
 
 use helpers::TestApp;
-use rustyfile::services::SearchIndex;
+use rustydrive::services::SearchIndex;
 
 #[tokio::test]
 async fn search_requires_auth() {
@@ -344,9 +344,9 @@ async fn search_filters_by_directory_type() {
 async fn rename_prefix_moves_children_in_index() {
     use std::sync::Arc;
 
-    use rustyfile::config::AppConfig;
-    use rustyfile::db::{create_pool, run_migrations};
-    use rustyfile::services::search_index::{SearchIndexer, SearchQuery, SearchScope};
+    use rustydrive::config::AppConfig;
+    use rustydrive::db::{create_pool, run_migrations};
+    use rustydrive::services::search_index::{SearchIndexer, SearchQuery, SearchScope};
 
     let root = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
@@ -383,7 +383,7 @@ async fn rename_prefix_moves_children_in_index() {
                 limit: 50,
                 offset: 0,
             },
-            &rustyfile::services::access::Scope::new("", "Shared".into()),
+            &rustydrive::services::access::Scope::new("", "Shared".into()),
         )
         .await
         .unwrap();

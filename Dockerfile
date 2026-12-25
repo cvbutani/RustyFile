@@ -28,9 +28,11 @@ RUN apk add --no-cache ca-certificates ffmpeg tesseract-ocr tesseract-ocr-data-e
     && adduser -D -u 1000 rustyfile \
     && mkdir -p /data /config \
     && chown rustyfile:rustyfile /data /config
-COPY --from=builder /app/target/release/rustyfile /usr/local/bin/rustyfile
+COPY --from=builder /app/target/release/rustydrive /usr/local/bin/rustydrive
 
 USER rustyfile
+# These defaults keep the old RUSTYFILE_ names on purpose: a RUSTYDRIVE_ default
+# would override a RUSTYFILE_ variable that an existing deployment sets.
 ENV RUSTYFILE_HOST=0.0.0.0
 ENV RUSTYFILE_PORT=3060
 ENV RUSTYFILE_ROOT=/data
@@ -40,6 +42,6 @@ EXPOSE 3060
 VOLUME ["/data", "/config"]
 
 # 127.0.0.1, not localhost: the server listens on IPv4 and localhost may resolve to ::1.
-HEALTHCHECK --interval=30s --timeout=3s CMD wget -q --spider "http://127.0.0.1:${RUSTYFILE_PORT}/api/health" || exit 1
+HEALTHCHECK --interval=30s --timeout=3s CMD wget -q --spider "http://127.0.0.1:${RUSTYDRIVE_PORT:-$RUSTYFILE_PORT}/api/health" || exit 1
 
-ENTRYPOINT ["rustyfile"]
+ENTRYPOINT ["rustydrive"]

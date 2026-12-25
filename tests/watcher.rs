@@ -11,8 +11,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use helpers::TestApp;
-use rustyfile::services::search_index::{SearchQuery, SearchScope};
-use rustyfile::services::SearchIndex;
+use rustydrive::services::search_index::{SearchQuery, SearchScope};
+use rustydrive::services::SearchIndex;
 use tempfile::TempDir;
 
 /// "Searchable within seconds": debounce (500ms) plus indexing.
@@ -37,8 +37,8 @@ fn query(q: &str, scope: SearchScope) -> SearchQuery {
     }
 }
 
-fn owner_scope() -> rustyfile::services::access::Scope {
-    rustyfile::services::access::Scope::new("", "Shared".into())
+fn owner_scope() -> rustydrive::services::access::Scope {
+    rustydrive::services::access::Scope::new("", "Shared".into())
 }
 
 async fn paths(app: &TestApp, q: &str, scope: SearchScope) -> Vec<String> {

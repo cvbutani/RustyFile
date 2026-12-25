@@ -1,5 +1,6 @@
 import { lazy } from 'react'
 import { Copy, MultiplePages } from 'iconoir-react'
+import { MAY_BE_RUNNING } from '../../lib/bulkOps'
 import type { FileAction } from '../../lib/fileActions'
 import { parentPath, transferEntries } from '../../lib/move'
 import type { FileEntry } from '../../lib/types'
@@ -30,6 +31,8 @@ const COPY_ACTIONS: FileAction[] = [
         const result = await transferEntries(items, (paths) => transferPaths('copy', paths, folder, 'rename'))
         failed.push(...result.failed.map((f) => `${f.entry.name} (${f.reason})`))
         failed.push(...result.conflicts.map((e) => `${e.name} (the name is already taken)`))
+        // The server may still be busy: start nothing else.
+        if (result.failed.some((f) => f.reason === MAY_BE_RUNNING)) break
       }
       void ctx.refresh()
       if (failed.length > 0) throw new Error(`Could not duplicate ${failed.join('; ')}`)

@@ -10,6 +10,7 @@ import {
   transferEntries,
   type TransferResult,
 } from '../../lib/move'
+import { MAY_BE_RUNNING } from '../../lib/bulkOps'
 import { encodeFsPath } from '../../lib/paths'
 import type { DirListing, FileEntry } from '../../lib/types'
 import { ledgerLabel, primaryButton, secondaryButton, textButton } from '../../lib/ui'
@@ -124,9 +125,16 @@ export function TransferDialog({ mode, entries, ctx, onClose }: ActionDialogProp
       entries.filter((e) => parentPath(e.path) !== folder),
       'fail',
     )
-    const duplicated = await send(mode === 'copy' ? inside : [], 'rename')
+    // The server may still be busy with the first request: start nothing else.
+    const busyStill = result.failed.some((f) => f.reason === MAY_BE_RUNNING)
+    const duplicated = await send(mode === 'copy' && !busyStill ? inside : [], 'rename')
     const done = result.done.length + duplicated.done.length
-    const failed = [...result.failed, ...duplicated.failed, ...duplicated.conflicts.map(clash)]
+    const failed = [
+      ...result.failed,
+      ...duplicated.failed,
+      ...duplicated.conflicts.map(clash),
+      ...(mode === 'copy' && busyStill ? inside.map((entry) => ({ entry, reason: 'not sent' })) : []),
+    ]
     const replaceable: FileEntry[] = []
     for (const entry of result.conflicts) {
       if (await canReplace(entry, joinPath(folder, entry.name))) replaceable.push(entry)

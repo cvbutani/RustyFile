@@ -30,22 +30,33 @@ export function chunkPaths(paths: string[]): string[][] {
   return chunks
 }
 
+/** The error of paths whose request may still be changing files. */
+export const MAY_BE_RUNNING = 'may still be running; refresh before retrying'
+
 /**
  * One result per path, in order. A request that fails as a whole fails each of
- * its paths and does not stop the later ones.
+ * its paths. After a timeout or a network error the server may still be working,
+ * so nothing more is sent.
  */
 export async function runBulk(
   paths: string[],
   send: (chunk: string[]) => Promise<{ results: BulkResult[] }>,
 ): Promise<BulkResult[]> {
   const results: BulkResult[] = []
+  let stopped = false
   for (const chunk of chunkPaths(paths)) {
+    const fail = (status: number, error: string) =>
+      results.push(...chunk.map((path) => ({ path, status, error })))
+    if (stopped) {
+      fail(0, 'not sent')
+      continue
+    }
     try {
       results.push(...(await send(chunk)).results)
     } catch (err) {
       const status = (err as { status?: number }).status ?? 0
-      const error = err instanceof Error ? err.message : 'Failed'
-      results.push(...chunk.map((path) => ({ path, status, error })))
+      stopped = status === 0 || status === 408
+      fail(status, stopped ? MAY_BE_RUNNING : err instanceof Error ? err.message : 'Failed')
     }
   }
   return results

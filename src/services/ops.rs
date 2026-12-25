@@ -139,7 +139,32 @@ pub(crate) async fn move_into(
         if conflict == Conflict::Replace {
             check_replaceable(&source, &found)?;
             snapshot(state, &to).await?;
-            let target = rename(to, true).await?;
+            // `rename_path` numbers the source's history above that snapshot,
+            // where pruning would drop it first. Hold on to the content and
+            // record it again on top.
+            let held = temp_sibling(&to);
+            if tokio::fs::hard_link(&to, &held).await.is_err() {
+                if let Err(e) = tokio::fs::copy(&to, &held).await {
+                    discard(&held).await;
+                    return Err(AppError::Io(e));
+                }
+            }
+            let renamed = rename(to, true).await;
+            if let Ok(target) = &renamed {
+                if let Err(e) = crate::services::versions::snapshot(
+                    &state.db,
+                    &state.config.data_dir,
+                    &held,
+                    target,
+                    None,
+                )
+                .await
+                {
+                    tracing::warn!(path = %target, "Failed to keep the replaced file on top: {e}");
+                }
+            }
+            discard(&held).await;
+            let target = renamed?;
             return Ok(Transferred {
                 target,
                 created: false,
@@ -200,7 +225,7 @@ async fn copy_to(
         _ => {}
     }
 
-    let tmp = to.with_file_name(format!(".rustyfile_tmp_{}", uuid::Uuid::new_v4()));
+    let tmp = temp_sibling(&to);
     let published = async {
         let (from, staged) = (source.path.clone(), tmp.clone());
         let blocked = state.blocked_extensions.clone();
@@ -411,7 +436,12 @@ async fn keep_mode(replaced: &Path, tmp: &Path) -> Result<(), AppError> {
     Ok(())
 }
 
-/// Removes a staged copy. Nothing else is ever at such a path.
+/// An unused temporary name next to `path`.
+fn temp_sibling(path: &Path) -> PathBuf {
+    path.with_file_name(format!(".rustyfile_tmp_{}", uuid::Uuid::new_v4()))
+}
+
+/// Removes a temporary file or folder. Nothing else is ever at such a path.
 async fn discard(tmp: &Path) {
     let result = match tokio::fs::symlink_metadata(tmp).await {
         Ok(metadata) if metadata.is_dir() => tokio::fs::remove_dir_all(tmp).await,

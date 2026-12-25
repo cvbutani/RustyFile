@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { copyBlocker, joinPath, moveBlocker, parentPath, transferEntries, validateName } from '../src/lib/move.ts'
-import { chunkPaths, runBulk } from '../src/lib/bulkOps.ts'
+import { chunkPaths, MAY_BE_RUNNING, runBulk, succeeded } from '../src/lib/bulkOps.ts'
 import type { FileEntry } from '../src/lib/types.ts'
 
 const entry = (path: string, is_dir = false): FileEntry => ({
@@ -67,9 +67,25 @@ test('selections over the server limits are split', () => {
 test('a request that fails as a whole fails only its own paths', async () => {
   const paths = Array.from({ length: 1001 }, (_, i) => `f${i}`)
   const results = await runBulk(paths, async (chunk) => {
-    if (chunk.length === 1000) throw httpError(408, 'Timed out')
+    if (chunk.length === 1000) throw httpError(500, 'Broken')
     return { results: chunk.map((path) => ({ path, status: 200 })) }
   })
   assert.equal(results.length, 1001)
-  assert.deepEqual([results[0].status, results[0].error, results[1000].status], [408, 'Timed out', 200])
+  assert.deepEqual([results[0].status, results[0].error, results[1000].status], [500, 'Broken', 200])
+})
+
+test('a timeout or network error stops the rest, as the outcome is unknown', async () => {
+  const paths = Array.from({ length: 2001 }, (_, i) => `f${i}`)
+  for (const error of [httpError(408, 'Request Timeout'), new TypeError('Failed to fetch')]) {
+    let sent = 0
+    const results = await runBulk(paths, async () => {
+      sent += 1
+      throw error
+    })
+    assert.equal(sent, 1)
+    assert.equal(results.length, 2001)
+    assert.equal(results[0].error, MAY_BE_RUNNING)
+    assert.match(results[2000].error!, /not sent/i)
+    assert.equal(results.some(succeeded), false)
+  }
 })

@@ -517,3 +517,50 @@ async fn another_case_of_the_same_name_is_the_same_item() {
     assert_eq!(statuses(&results), [400]);
     assert_eq!(read(&app, "d/a.txt"), "a");
 }
+
+#[tokio::test]
+async fn a_replaced_file_outlives_the_history_moved_onto_it() {
+    let (app, token) = setup().await;
+    app.write_file("a.txt", b"0");
+    for n in 1..=11 {
+        let res = app
+            .client
+            .put(app.url("/api/fs/a.txt"))
+            .bearer_auth(&token)
+            .body(n.to_string())
+            .send()
+            .await
+            .unwrap();
+        assert!(res.status().is_success());
+    }
+    app.write_file("out/a.txt", b"old");
+
+    let results = run(
+        &app,
+        &token,
+        "move",
+        json!({ "paths": ["a.txt"], "destination": "out", "conflict": "replace" }),
+    )
+    .await;
+    assert_eq!(statuses(&results), [200]);
+    let data_dir = app.data_dir.path().to_str().unwrap();
+    rustyfile::services::versions::prune(&app.db, data_dir, 10, 0)
+        .await
+        .unwrap();
+
+    let hash = blake3::hash(b"old").to_hex().to_string();
+    let conn = app.db.get().await.unwrap();
+    let kept: i64 = conn
+        .interact(move |conn| {
+            conn.query_row(
+                "SELECT COUNT(*) FROM file_versions WHERE path = 'out/a.txt' AND content_hash = ?1",
+                [hash],
+                |row| row.get(0),
+            )
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(kept, 1);
+    assert_no_temp(&app, "out");
+}

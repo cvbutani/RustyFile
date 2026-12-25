@@ -55,6 +55,9 @@ export function useFiles(path: string) {
     [fetchListing],
   )
 
+  // "Select all" goes through this, so that a paged listing can first load the rest.
+  const loadAll = useCallback(async () => listing?.items ?? [], [listing])
+
   const createDir = useCallback(
     async (dirPath: string) => {
       await api.post(`/api/fs/${encodeFsPath(dirPath)}`, { type: 'directory' })
@@ -63,5 +66,5 @@ export function useFiles(path: string) {
     [fetchListing],
   )
 
-  return { listing, loading, error, refresh: fetchListing, deleteItem, createDir }
+  return { listing, loading, error, refresh: fetchListing, loadAll, deleteItem, createDir }
 }

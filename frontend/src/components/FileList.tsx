@@ -1,13 +1,12 @@
 import { useMemo } from 'react'
-import type { DirListing, FileEntry } from '../lib/types'
+import type { useFiles } from '../hooks/useFiles'
+import type { FileEntry } from '../lib/types'
 import FileRow from './FileRow'
 import Loading from './Loading'
 import { ledgerLabel } from '../lib/ui'
 
 interface FileListProps {
-  listing: DirListing | null
-  loading: boolean
-  error: string | null
+  files: ReturnType<typeof useFiles>
   onItemClick: (entry: FileEntry) => void
   onDelete: (path: string) => void
   selected: Set<string>
@@ -16,15 +15,14 @@ interface FileListProps {
 }
 
 export default function FileList({
-  listing,
-  loading,
-  error,
+  files,
   onItemClick,
   onDelete,
   selected,
   onToggleSelect,
   onExtract,
 }: FileListProps) {
+  const { listing, loading, error } = files
   // Sort: directories first, then files, both alphabetically
   const items = listing?.items
   const sorted = useMemo(

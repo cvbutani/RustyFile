@@ -41,6 +41,8 @@ Most self-hosted file browsers are written in Go or PHP. RustyFile takes a diffe
 - **Delta sync** -- a persisted change journal (`/api/changes?since=`) so a mobile client can catch up after being offline
 - **Trash + restore** -- deletes are recoverable, with configurable retention
 - **Version history** -- the previous content of every overwritten file is snapshotted, downloadable and restorable
+- **Multiple users** -- a private folder for each user and one shared folder, optional quotas ([details](#users))
+- **Activity log** -- who did what, when and through which client (`/api/activity`)
 - **Favorites + Recent** -- server-side starred paths and a recent-files feed
 - **Two-factor authentication** -- TOTP with one-time recovery codes, plus password change
 - **Conditional writes** -- `If-Match` / `If-None-Match` with ETags prevent silent overwrites from multiple devices
@@ -51,7 +53,7 @@ Most self-hosted file browsers are written in Go or PHP. RustyFile takes a diffe
 - **Rate limiting** -- per-IP login throttling (10 attempts / 15 minutes) via token bucket
 - **Caching** -- ETag conditional requests (304 Not Modified), LRU directory listing cache with TTL, immutable thumbnail cache
 - **Security headers** -- CSP, X-Content-Type-Options, X-Frame-Options, restrictive CORS
-- **Zero-config onboarding** -- first visit creates the owner account, no config files needed
+- **Zero-config onboarding** -- first visit creates the first admin account, no config files needed
 - **Installable PWA** -- the web UI can be installed with an offline shell
 
 ## Quick Start
@@ -61,7 +63,7 @@ Most self-hosted file browsers are written in Go or PHP. RustyFile takes a diffe
 ```bash
 curl -fsSL https://github.com/cvbutani/RustyFile/releases/latest/download/rustyfile-linux-amd64.tar.gz | tar xz
 ./rustyfile --root ./my-files --port 8080
-# Visit http://localhost:8080 to create your owner account
+# Visit http://localhost:8080 to create the first admin account
 ```
 
 ### Docker
@@ -107,7 +109,7 @@ make build
 
 ## Mobile / API Clients
 
-RustyFile is a single-owner drive designed to back a custom mobile app (the reference client is Kotlin Multiplatform).
+RustyFile is designed to back a custom mobile app (the reference client is Kotlin Multiplatform).
 
 1. Open the web UI and go to **Settings → API Tokens**, create a token and copy it (it is shown once).
 2. Send it on every request: `Authorization: Bearer rf_…`.
@@ -152,6 +154,19 @@ Modification times are not preserved. Use `--size-only` (misses edits that keep 
 - `max_file_bytes` limits uploads. `max_upload_bytes` does not apply.
 
 Behind a reverse proxy, allow the WebDAV methods, raise the body limit, keep the original `Host` header including any port (on a port other than 443, use `$http_host` in nginx, not `$host`), set `X-Forwarded-Proto`, and list the proxy in `RUSTYFILE_TRUSTED_PROXIES`. The nginx example under [Deployment](#deployment) does the headers.
+
+## Users
+
+The first admin's private folder is the storage root, so files that were there before stay where they are. Every other user gets a private folder under `.rustyfile_users/`. Everyone shares one folder, stored in `.rustyfile_shared/`, that appears as `Shared` at the top of each user's files (`Shared (2)` if that name was already taken).
+
+Admins create, disable and delete users and reset passwords under Settings, with a web session (`/api/users`); API tokens cannot. Only the first admin can change the first admin's account.
+
+- No user can open another user's private folder, admins included. Admins are still trusted: they can reset another user's password and sign in as them, and the activity log shows them file names in private folders.
+- A quota limits the files in the private folder. Trash, version history, unfinished uploads and the shared folder do not count against it.
+- Version history made in a private folder stays there when the file is moved into `Shared`. A file moved out of `Shared` takes its history with it.
+- Deleting a user keeps their folder on disk unless you choose to delete the files too.
+- The server does not provide TLS. Put a reverse proxy in front of it before other people sign in over a network.
+- Downgrading to a version without users is not supported: back up the database first.
 
 ## Configuration
 
@@ -207,7 +222,7 @@ The authoritative contract is the OpenAPI document served at `GET /api/openapi.j
 |--------|------|-------------|
 | `GET` | `/api/health` | Health check |
 | `GET` | `/api/setup/status` | Setup required? `{ setup_required: bool }` |
-| `POST` | `/api/setup/admin` | Create initial owner account (first run only) |
+| `POST` | `/api/setup/admin` | Create the first admin account (first run only) |
 | `POST` | `/api/auth/login` | Login with username/password (+ `otp` or `recovery_code` when 2FA is enabled) |
 | `POST` | `/api/auth/logout` | Logout (clears HttpOnly cookie) |
 | `POST` | `/api/auth/refresh` | Refresh JWT token |
@@ -324,7 +339,7 @@ For adaptive streaming, the HLS endpoints transcode video into segments on deman
 
 ```
 Web UI:
-1. POST /api/setup/admin   -- First run: create owner, get JWT
+1. POST /api/setup/admin   -- First run: create the first admin, get JWT
 2. POST /api/auth/login    -- Subsequent: login, get JWT
 3. Cookie or Authorization: Bearer <jwt>
 4. POST /api/auth/refresh  -- Renew before expiry
@@ -489,7 +504,7 @@ server {
 
 ### Production Checklist
 
-- [ ] Set a strong owner password on first run
+- [ ] Set a strong admin password on first run
 - [ ] Configure TLS (directly or via reverse proxy)
 - [ ] Set `RUSTYFILE_ROOT` to the directory you want to serve
 - [ ] Ensure `RUSTYFILE_DATA_DIR` is on persistent storage (DB, trash, versions)

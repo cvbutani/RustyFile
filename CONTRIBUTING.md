@@ -1,10 +1,10 @@
-# Contributing to RustyFile
+# Contributing to RustyDrive
 
 ## Development Setup
 
 ```bash
-git clone https://github.com/yourorg/rustyfile.git
-cd rustyfile
+git clone https://github.com/cvbutani/RustyFile.git
+cd RustyFile
 cargo build          # Verify it compiles
 cargo test           # Run the test suite (34 integration tests)
 ```

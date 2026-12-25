@@ -106,7 +106,7 @@ async fn prune_keeps_newest_versions_and_removes_blobs() {
     }
     assert_eq!(list_versions(&app, &token, "p.txt").await.len(), 4);
 
-    rustyfile::services::versions::prune(&app.db, &app.data_dir.path().to_string_lossy(), 2, 0)
+    rustydrive::services::versions::prune(&app.db, &app.data_dir.path().to_string_lossy(), 2, 0)
         .await
         .expect("Failed to prune versions");
 
@@ -227,7 +227,7 @@ async fn concurrent_version_inserts_all_succeed() {
             let pool = app.db.clone();
             tokio::spawn(async move {
                 let path = format!("file-{}.txt", i % 5);
-                rustyfile::db::version_repo::insert(&pool, &path, &format!("hash-{i}"), 1).await
+                rustydrive::db::version_repo::insert(&pool, &path, &format!("hash-{i}"), 1).await
             })
         })
         .collect();

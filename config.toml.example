@@ -1,6 +1,7 @@
-# RustyFile Configuration
+# RustyDrive Configuration
 # Copy this file to config.toml and adjust as needed.
-# Environment variables prefixed with RUSTYFILE_ override these values.
+# Environment variables prefixed with RUSTYDRIVE_ override these values
+# (RUSTYFILE_ is still read).
 # CLI arguments override everything.
 
 # Network settings
@@ -14,7 +15,7 @@ root = "./data"
 data_dir = "./rustyfile-data"
 
 # Cache directory (TUS temp files, thumbnails, HLS segments). Defaults to <data_dir>/cache.
-# cache_dir = "/var/cache/rustyfile"
+# cache_dir = "/var/cache/rustydrive"
 
 # Uploads: per-request body limit and whole-file limit (0 = unlimited).
 # max_upload_bytes = 52428800
@@ -78,7 +79,7 @@ setup_timeout_minutes = 5
 # ocr_max_pages = 20
 # ocr_timeout_secs = 120
 
-# Database snapshots in <data_dir>/backups. Restore with `rustyfile restore NAME`
+# Database snapshots in <data_dir>/backups. Restore with `rustydrive restore NAME`
 # while the server is stopped.
 # backup_interval_hours = 24         # 0 = only on demand
 # backup_keep = 7                    # 0 = keep all

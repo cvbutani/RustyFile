@@ -43,7 +43,7 @@ async fn half_sent_request_is_disconnected() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let shutdown = tokio_util::sync::CancellationToken::new();
-    tokio::spawn(rustyfile::server::serve(
+    tokio::spawn(rustydrive::server::serve(
         listener,
         axum::Router::new(),
         shutdown.clone(),

@@ -658,7 +658,7 @@ async fn permanent_delete_keeps_versions_of_paths_differing_in_case() {
     let token = app.create_admin().await;
     app.write_file("docs/f.txt", b"x");
     for path in ["docs/f.txt", "DOCS/other.txt"] {
-        rustyfile::db::version_repo::insert(&app.db, path, "hash", 1)
+        rustydrive::db::version_repo::insert(&app.db, path, "hash", 1)
             .await
             .unwrap();
     }

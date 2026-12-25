@@ -181,7 +181,7 @@ pub(crate) async fn stream_zip_response(
     let zip_name = if selected.len() == 1 {
         format!("{}.zip", sources[0].entry_name)
     } else {
-        format!("rustyfile-{}-items.zip", selected.len())
+        format!("rustydrive-{}-items.zip", selected.len())
     };
 
     let permit = state

@@ -148,7 +148,7 @@ async fn stale_cursor_triggers_reset() {
     }
 
     // Drop everything except the newest row, as retention would.
-    rustyfile::services::change_log::prune_older_than(&app.db, i64::MAX)
+    rustydrive::services::change_log::prune_older_than(&app.db, i64::MAX)
         .await
         .expect("Failed to prune change journal");
 

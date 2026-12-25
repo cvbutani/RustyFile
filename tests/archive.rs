@@ -57,7 +57,7 @@ async fn zip_download_of_multi_file_selection() {
         .unwrap_or_default()
         .to_string();
     assert!(
-        disposition.contains("attachment") && disposition.contains("rustyfile-2-items.zip"),
+        disposition.contains("attachment") && disposition.contains("rustydrive-2-items.zip"),
         "Unexpected Content-Disposition: {disposition}"
     );
 

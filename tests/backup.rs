@@ -2,8 +2,8 @@ mod helpers;
 
 use helpers::TestApp;
 use rusqlite::Connection;
-use rustyfile::config::AppConfig;
-use rustyfile::services::backup;
+use rustydrive::config::AppConfig;
+use rustydrive::services::backup;
 use tempfile::TempDir;
 
 fn config(data: &TempDir) -> AppConfig {
@@ -28,7 +28,7 @@ fn make_database(config: &AppConfig, marker: &str) {
          INSERT INTO shares VALUES (1);
          CREATE TABLE marker (value TEXT);
          INSERT INTO marker VALUES ('{marker}');",
-        rustyfile::db::SCHEMA_VERSION
+        rustydrive::db::SCHEMA_VERSION
     ))
     .unwrap();
 }
@@ -183,5 +183,5 @@ async fn schema_version_constant_matches_the_migrations() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(version, rustyfile::db::SCHEMA_VERSION);
+    assert_eq!(version, rustydrive::db::SCHEMA_VERSION);
 }

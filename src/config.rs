@@ -14,153 +14,153 @@ pub enum CliCommand {
 }
 
 #[derive(Debug, Parser)]
-#[command(name = "rustyfile", version, about = "Fast, self-hosted file browser")]
+#[command(name = "rustydrive", version, about = "Fast, self-hosted file browser")]
 struct CliArgs {
     #[command(subcommand)]
     command: Option<CliCommand>,
 
     /// Host address to bind to
-    #[arg(long, env = "RUSTYFILE_HOST")]
+    #[arg(long, env = "RUSTYDRIVE_HOST")]
     host: Option<String>,
 
     /// Port to listen on
-    #[arg(long, env = "RUSTYFILE_PORT")]
+    #[arg(long, env = "RUSTYDRIVE_PORT")]
     port: Option<u16>,
 
     /// Root directory to serve files from
-    #[arg(long, env = "RUSTYFILE_ROOT")]
+    #[arg(long, env = "RUSTYDRIVE_ROOT")]
     root: Option<String>,
 
     /// Internal data directory (for database, etc.)
-    #[arg(long, env = "RUSTYFILE_DATA_DIR")]
+    #[arg(long, env = "RUSTYDRIVE_DATA_DIR")]
     data_dir: Option<String>,
 
     /// Logging level
-    #[arg(long, env = "RUSTYFILE_LOG_LEVEL")]
+    #[arg(long, env = "RUSTYDRIVE_LOG_LEVEL")]
     log_level: Option<String>,
 
     /// Log format: "pretty" or "json"
-    #[arg(long, env = "RUSTYFILE_LOG_FORMAT")]
+    #[arg(long, env = "RUSTYDRIVE_LOG_FORMAT")]
     log_format: Option<String>,
 
     /// JWT token expiry in hours
-    #[arg(long, env = "RUSTYFILE_JWT_EXPIRY_HOURS")]
+    #[arg(long, env = "RUSTYDRIVE_JWT_EXPIRY_HOURS")]
     jwt_expiry_hours: Option<u64>,
 
     /// Longest a web session may be extended by refreshing (0 = no limit)
-    #[arg(long, env = "RUSTYFILE_SESSION_MAX_AGE_HOURS")]
+    #[arg(long, env = "RUSTYDRIVE_SESSION_MAX_AGE_HOURS")]
     session_max_age_hours: Option<u64>,
 
     /// Minimum password length
-    #[arg(long, env = "RUSTYFILE_MIN_PASSWORD_LENGTH")]
+    #[arg(long, env = "RUSTYDRIVE_MIN_PASSWORD_LENGTH")]
     min_password_length: Option<usize>,
 
     /// Setup wizard timeout in minutes
-    #[arg(long, env = "RUSTYFILE_SETUP_TIMEOUT_MINUTES")]
+    #[arg(long, env = "RUSTYDRIVE_SETUP_TIMEOUT_MINUTES")]
     setup_timeout_minutes: Option<u64>,
 
     /// Allowed CORS origins (comma-separated, or "*" for any)
-    #[arg(long, env = "RUSTYFILE_CORS_ORIGINS")]
+    #[arg(long, env = "RUSTYDRIVE_CORS_ORIGINS")]
     cors_origins: Option<String>,
 
     /// Maximum upload body size in bytes
-    #[arg(long, env = "RUSTYFILE_MAX_UPLOAD_BYTES")]
+    #[arg(long, env = "RUSTYDRIVE_MAX_UPLOAD_BYTES")]
     max_upload_bytes: Option<usize>,
 
     /// Maximum size of a whole uploaded file in bytes (0 = unlimited)
-    #[arg(long, env = "RUSTYFILE_MAX_FILE_BYTES")]
+    #[arg(long, env = "RUSTYDRIVE_MAX_FILE_BYTES")]
     max_file_bytes: Option<u64>,
 
     /// Maximum password length
-    #[arg(long, env = "RUSTYFILE_MAX_PASSWORD_LENGTH")]
+    #[arg(long, env = "RUSTYDRIVE_MAX_PASSWORD_LENGTH")]
     max_password_length: Option<usize>,
 
     /// Maximum items in directory listing
-    #[arg(long, env = "RUSTYFILE_MAX_LISTING_ITEMS")]
+    #[arg(long, env = "RUSTYDRIVE_MAX_LISTING_ITEMS")]
     max_listing_items: Option<usize>,
 
     /// Trusted proxy IPs for X-Forwarded-For (comma-separated; default: 127.0.0.1)
-    #[arg(long, env = "RUSTYFILE_TRUSTED_PROXIES")]
+    #[arg(long, env = "RUSTYDRIVE_TRUSTED_PROXIES")]
     trusted_proxies: Option<String>,
 
     /// Cache directory for TUS temp files, thumbnails, etc.
-    #[arg(long, env = "RUSTYFILE_CACHE_DIR")]
+    #[arg(long, env = "RUSTYDRIVE_CACHE_DIR")]
     cache_dir: Option<String>,
 
     /// Hours before incomplete TUS uploads expire
-    #[arg(long, env = "RUSTYFILE_TUS_EXPIRY_HOURS")]
+    #[arg(long, env = "RUSTYDRIVE_TUS_EXPIRY_HOURS")]
     tus_expiry_hours: Option<u64>,
 
     /// Set cookie Secure flag (disable for local dev without HTTPS)
-    #[arg(long, env = "RUSTYFILE_SECURE_COOKIE")]
+    #[arg(long, env = "RUSTYDRIVE_SECURE_COOKIE")]
     secure_cookie: Option<bool>,
 
     /// Blocked file extensions for uploads (comma-separated, e.g. ".php,.sh,.exe")
-    #[arg(long, env = "RUSTYFILE_BLOCKED_UPLOAD_EXTENSIONS")]
+    #[arg(long, env = "RUSTYDRIVE_BLOCKED_UPLOAD_EXTENSIONS")]
     blocked_upload_extensions: Option<String>,
 
     /// Max API requests per IP per minute for expensive endpoints
-    #[arg(long, env = "RUSTYFILE_API_RATE_LIMIT")]
+    #[arg(long, env = "RUSTYDRIVE_API_RATE_LIMIT")]
     api_rate_limit: Option<u32>,
 
     /// Default lifetime in days for newly created API tokens (0 = never expires)
-    #[arg(long, env = "RUSTYFILE_API_TOKEN_EXPIRY_DAYS")]
+    #[arg(long, env = "RUSTYDRIVE_API_TOKEN_EXPIRY_DAYS")]
     api_token_expiry_days: Option<u64>,
 
     /// Days to keep the delta-sync change journal (0 = keep forever)
-    #[arg(long, env = "RUSTYFILE_CHANGES_RETENTION_DAYS")]
+    #[arg(long, env = "RUSTYDRIVE_CHANGES_RETENTION_DAYS")]
     changes_retention_days: Option<u64>,
 
     /// Days to keep items in the trash before permanent deletion (0 = keep forever)
-    #[arg(long, env = "RUSTYFILE_TRASH_RETENTION_DAYS")]
+    #[arg(long, env = "RUSTYDRIVE_TRASH_RETENTION_DAYS")]
     trash_retention_days: Option<u64>,
 
     /// Days to keep the activity log (0 = keep forever)
-    #[arg(long, env = "RUSTYFILE_ACTIVITY_RETENTION_DAYS")]
+    #[arg(long, env = "RUSTYDRIVE_ACTIVITY_RETENTION_DAYS")]
     activity_retention_days: Option<u64>,
 
     /// Maximum versions kept per file (0 = unlimited)
-    #[arg(long, env = "RUSTYFILE_MAX_VERSIONS_PER_FILE")]
+    #[arg(long, env = "RUSTYDRIVE_MAX_VERSIONS_PER_FILE")]
     max_versions_per_file: Option<u32>,
 
     /// Days to keep file versions (0 = keep forever)
-    #[arg(long, env = "RUSTYFILE_VERSION_RETENTION_DAYS")]
+    #[arg(long, env = "RUSTYDRIVE_VERSION_RETENTION_DAYS")]
     version_retention_days: Option<u64>,
 
     /// Serve the root over WebDAV at /dav
-    #[arg(long, env = "RUSTYFILE_DAV_ENABLED")]
+    #[arg(long, env = "RUSTYDRIVE_DAV_ENABLED")]
     dav_enabled: Option<bool>,
 
     /// Accept WebDAV credentials over plain HTTP from other machines
-    #[arg(long, env = "RUSTYFILE_DAV_ALLOW_INSECURE")]
+    #[arg(long, env = "RUSTYDRIVE_DAV_ALLOW_INSECURE")]
     dav_allow_insecure: Option<bool>,
 
     /// Read text in images and scanned PDFs for content search
-    #[arg(long, env = "RUSTYFILE_OCR_ENABLED")]
+    #[arg(long, env = "RUSTYDRIVE_OCR_ENABLED")]
     ocr_enabled: Option<bool>,
 
     /// Tesseract language codes, comma-separated
-    #[arg(long, env = "RUSTYFILE_OCR_LANGUAGES")]
+    #[arg(long, env = "RUSTYDRIVE_OCR_LANGUAGES")]
     ocr_languages: Option<String>,
 
     /// Largest file OCR reads, in bytes
-    #[arg(long, env = "RUSTYFILE_OCR_MAX_FILE_BYTES")]
+    #[arg(long, env = "RUSTYDRIVE_OCR_MAX_FILE_BYTES")]
     ocr_max_file_bytes: Option<u64>,
 
     /// Pages of a scanned PDF that OCR reads
-    #[arg(long, env = "RUSTYFILE_OCR_MAX_PAGES")]
+    #[arg(long, env = "RUSTYDRIVE_OCR_MAX_PAGES")]
     ocr_max_pages: Option<u32>,
 
     /// Time limit for OCR of one file, in seconds
-    #[arg(long, env = "RUSTYFILE_OCR_TIMEOUT_SECS")]
+    #[arg(long, env = "RUSTYDRIVE_OCR_TIMEOUT_SECS")]
     ocr_timeout_secs: Option<u64>,
 
     /// Hours between database snapshots (0 = no schedule)
-    #[arg(long, env = "RUSTYFILE_BACKUP_INTERVAL_HOURS")]
+    #[arg(long, env = "RUSTYDRIVE_BACKUP_INTERVAL_HOURS")]
     backup_interval_hours: Option<u64>,
 
     /// Database snapshots to keep (0 = all)
-    #[arg(long, env = "RUSTYFILE_BACKUP_KEEP")]
+    #[arg(long, env = "RUSTYDRIVE_BACKUP_KEEP")]
     backup_keep: Option<u32>,
 }
 
@@ -464,6 +464,30 @@ impl Default for AppConfig {
     }
 }
 
+const ENV_PREFIX: &str = "RUSTYDRIVE_";
+/// The prefix from before the rename to RustyDrive, still read.
+const LEGACY_ENV_PREFIX: &str = "RUSTYFILE_";
+
+/// Gives each `RUSTYFILE_*` variable its `RUSTYDRIVE_*` name, unless that one
+/// is already set. Call before `AppConfig::load` and before starting any
+/// thread, as it changes the process environment.
+pub fn apply_legacy_env() {
+    for (name, value) in std::env::vars_os() {
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let Some((prefix, rest)) = name.split_at_checked(LEGACY_ENV_PREFIX.len()) else {
+            continue;
+        };
+        if prefix.eq_ignore_ascii_case(LEGACY_ENV_PREFIX) {
+            let current = format!("{ENV_PREFIX}{rest}");
+            if std::env::var_os(&current).is_none() {
+                std::env::set_var(current, value);
+            }
+        }
+    }
+}
+
 /// Reads the config file with flat keys, as `config.toml.example` writes them.
 /// Files that use Figment profile tables (`[default]`, `[global]`) keep working.
 fn toml_layer(path: &str) -> Figment {
@@ -479,7 +503,7 @@ fn toml_layer(path: &str) -> Figment {
 }
 
 impl AppConfig {
-    /// Precedence: defaults < config.toml < RUSTYFILE_* env < CLI args
+    /// Precedence: defaults < config.toml < RUSTYDRIVE_* env < CLI args
     pub fn load() -> anyhow::Result<(Self, Option<CliCommand>)> {
         let cli = CliArgs::parse();
         let config = Self::load_from(&cli, Path::new("config.toml"))?;
@@ -490,7 +514,7 @@ impl AppConfig {
         let mut figment = Figment::new()
             .merge(Serialized::defaults(Self::default()))
             .merge(toml_layer(&config_file.to_string_lossy()))
-            .merge(Env::prefixed("RUSTYFILE_").lowercase(false));
+            .merge(Env::prefixed(ENV_PREFIX).lowercase(false));
 
         macro_rules! merge_opt {
             ($figment:expr, $cli:expr, $($field:ident),* $(,)?) => {
@@ -560,17 +584,17 @@ impl AppConfig {
     pub fn log_security_warnings(&self) {
         if self.dav_enabled && self.dav_allow_insecure {
             tracing::warn!(
-                "RUSTYFILE_DAV_ALLOW_INSECURE is set; WebDAV API tokens may cross the network unencrypted."
+                "RUSTYDRIVE_DAV_ALLOW_INSECURE is set; WebDAV API tokens may cross the network unencrypted."
             );
         }
         if self.cors_origins.trim() == "*" || self.cors_origins.trim().is_empty() {
             tracing::warn!(
-                "CORS allows all origins (*). Set RUSTYFILE_CORS_ORIGINS for production."
+                "CORS allows all origins (*). Set RUSTYDRIVE_CORS_ORIGINS for production."
             );
         }
         if self.trusted_proxies.trim().is_empty() {
             tracing::warn!(
-                "RUSTYFILE_TRUSTED_PROXIES is empty; forwarding headers are ignored and rate limits use the peer address."
+                "RUSTYDRIVE_TRUSTED_PROXIES is empty; forwarding headers are ignored and rate limits use the peer address."
             );
         } else if self
             .trusted_proxies
@@ -579,7 +603,7 @@ impl AppConfig {
             .any(|s| s.trim().parse::<std::net::IpAddr>().is_err())
         {
             tracing::warn!(
-                "RUSTYFILE_TRUSTED_PROXIES contains invalid IP addresses; those entries are ignored."
+                "RUSTYDRIVE_TRUSTED_PROXIES contains invalid IP addresses; those entries are ignored."
             );
         }
     }
@@ -594,7 +618,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("config.toml");
         std::fs::write(&file, toml).unwrap();
-        let cli = CliArgs::parse_from(std::iter::once("rustyfile").chain(args.iter().copied()));
+        let cli = CliArgs::parse_from(std::iter::once("rustydrive").chain(args.iter().copied()));
         AppConfig::load_from(&cli, &file).unwrap()
     }
 
@@ -607,7 +631,7 @@ mod tests {
     fn loads_example_config_file() {
         let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("config.toml.example");
         assert!(example.is_file());
-        let cli = CliArgs::parse_from(["rustyfile"]);
+        let cli = CliArgs::parse_from(["rustydrive"]);
         let config = AppConfig::load_from(&cli, &example).unwrap();
         assert_eq!(config.port, 8080);
         assert_eq!(config.data_dir, "./rustyfile-data");
@@ -627,7 +651,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             arg.get_env().and_then(|e| e.to_str()),
-            Some("RUSTYFILE_MAX_FILE_BYTES")
+            Some("RUSTYDRIVE_MAX_FILE_BYTES")
         );
     }
 

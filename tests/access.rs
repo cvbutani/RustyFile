@@ -9,7 +9,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use helpers::TestApp;
 use reqwest::{Method, RequestBuilder, StatusCode};
-use rustyfile::services::watcher::FsEvent;
+use rustydrive::services::watcher::FsEvent;
 use serde_json::{json, Value};
 
 const PASSWORD: &str = "supersecure1";
@@ -701,7 +701,7 @@ async fn hls_is_confined() {
         .hls_sources
         .insert(
             "key".into(),
-            rustyfile::state::HlsSource {
+            rustydrive::state::HlsSource {
                 path,
                 rel_path: "adminsecret.mp4".into(),
                 segment_count: 1,
@@ -1154,7 +1154,7 @@ async fn upgrading_keeps_the_existing_files_for_the_admin() {
     .unwrap();
     drop(conn);
 
-    rustyfile::db::run_migrations(&pool).await.unwrap();
+    rustydrive::db::run_migrations(&pool).await.unwrap();
 
     let conn = pool.get().await.unwrap();
     let (home, favorite): (String, i64) = conn
@@ -1174,7 +1174,7 @@ async fn upgrading_keeps_the_existing_files_for_the_admin() {
     // A `Shared` folder that was already there is not hidden by the new one.
     let root = tempfile::tempdir().unwrap();
     std::fs::create_dir(root.path().join("shared")).unwrap();
-    let name = rustyfile::services::access::ensure_shared_folder(&pool, root.path())
+    let name = rustydrive::services::access::ensure_shared_folder(&pool, root.path())
         .await
         .unwrap();
     assert_eq!(&*name, "Shared (2)");
@@ -1192,7 +1192,7 @@ async fn upgrading_keeps_the_existing_files_for_the_admin() {
     .unwrap()
     .unwrap();
     let empty = tempfile::tempdir().unwrap();
-    let name = rustyfile::services::access::ensure_shared_folder(&pool, empty.path())
+    let name = rustydrive::services::access::ensure_shared_folder(&pool, empty.path())
         .await
         .unwrap();
     assert_eq!(&*name, "Shared (2)");

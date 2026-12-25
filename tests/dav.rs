@@ -20,7 +20,7 @@ impl Dav {
         Self::with(|_| {}).await
     }
 
-    async fn with(adjust: impl FnOnce(&mut rustyfile::config::AppConfig)) -> Self {
+    async fn with(adjust: impl FnOnce(&mut rustydrive::config::AppConfig)) -> Self {
         let app = TestApp::spawn_with(|config| {
             config.dav_enabled = true;
             adjust(config);
@@ -225,7 +225,7 @@ async fn every_method_needs_an_api_token() {
         assert_eq!(res.status(), 401, "{method} without credentials");
         assert_eq!(
             res.headers()["www-authenticate"],
-            "Basic realm=\"RustyFile\""
+            "Basic realm=\"RustyDrive\""
         );
         for password in ["supersecure1", dav.jwt.as_str(), "rf_wrong"] {
             let code = status(request().basic_auth("admin", Some(password))).await;

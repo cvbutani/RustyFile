@@ -66,6 +66,13 @@ jobs:
           name: frontend-dist
           path: frontend/dist/
 
+      # The release tag is the version: stamp it in before compiling.
+      - name: Set version from tag
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          sed -i "0,/^version = /s/^version = \"[^\"]*\"/version = \"${VERSION}\"/" Cargo.toml
+          sed -i "/^name = \"rustyfile\"/{n;s/\"[^\"]*\"/\"${VERSION}\"/}" Cargo.lock
+
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: "1.91.0"

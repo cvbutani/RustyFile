@@ -1,4 +1,5 @@
 import { useState, useCallback, useRef, type DragEvent } from 'react'
+import { droppedFiles } from '../lib/upload'
 
 export function useDragDrop(onFilesSelected: (files: File[]) => void) {
   const [isDragging, setIsDragging] = useState(false)
@@ -27,7 +28,7 @@ export function useDragDrop(onFilesSelected: (files: File[]) => void) {
       e.preventDefault()
       dragCounter.current = 0
       setIsDragging(false)
-      const files = Array.from(e.dataTransfer.files)
+      const files = droppedFiles(e.dataTransfer)
       if (files.length > 0) {
         onFilesSelected(files)
       }

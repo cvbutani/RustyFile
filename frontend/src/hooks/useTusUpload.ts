@@ -1,5 +1,6 @@
 import { useState, useCallback, useEffect, useRef } from 'react'
 import * as tus from 'tus-js-client'
+import { progressPercent, startOrResume, uploadOptions } from '../lib/upload'
 
 export interface UploadItem {
   id: string
@@ -13,9 +14,12 @@ export interface UploadItem {
 
 interface InternalItem extends UploadItem {
   file: File
+  /** Folder that was open when the file was added. */
+  folder: string
   tusUpload: tus.Upload | null
   startedAt: number
-  bytesAtStart: number
+  /** Speed baseline: bytes at the first progress event since (re)start. */
+  bytesAtStart: number | null
 }
 
 interface UseTusUploadOptions {
@@ -77,27 +81,19 @@ export function useTusUpload({
       const item = map.get(id)
       if (!item) return
 
-      const path = currentPathRef.current
-      const dest = path ? `${path}/${item.name}` : item.name
-
       item.status = 'uploading'
       item.startedAt = Date.now()
-      item.bytesAtStart = 0
+      item.bytesAtStart = null
       activeCountRef.current++
       syncState()
 
-      const upload = new tus.Upload(item.file, {
-        endpoint: '/api/tus',
-        retryDelays: [0, 1000, 3000, 5000, 10000],
-        chunkSize: 5 * 1024 * 1024,
-        metadata: {
-          filename: item.name,
-          destination: dest,
-        },
+      const createUpload = () => new tus.Upload(item.file, {
+        ...uploadOptions(item.folder, item.name),
         onProgress: (bytesUploaded: number, bytesTotal: number) => {
           const current = map.get(id)
           if (!current) return
-          current.progress = Math.round((bytesUploaded / bytesTotal) * 100)
+          current.progress = progressPercent(bytesUploaded, bytesTotal)
+          current.bytesAtStart ??= bytesUploaded
           const elapsed = (Date.now() - current.startedAt) / 1000
           current.speed =
             elapsed > 0 ? (bytesUploaded - current.bytesAtStart) / elapsed : 0
@@ -127,8 +123,7 @@ export function useTusUpload({
         },
       })
 
-      item.tusUpload = upload
-      upload.start()
+      item.tusUpload = startOrResume(item.tusUpload, createUpload)
     },
     [syncState, checkAllComplete],
   )
@@ -166,9 +161,10 @@ export function useTusUpload({
           speed: 0,
           status: 'queued',
           file,
+          folder: currentPathRef.current,
           tusUpload: null,
           startedAt: 0,
-          bytesAtStart: 0,
+          bytesAtStart: null,
         }
         map.set(id, item)
       }

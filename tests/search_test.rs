@@ -380,7 +380,7 @@ async fn rename_prefix_moves_children_in_index() {
             path: None,
             limit: 50,
             offset: 0,
-        })
+        }, &rustyfile::services::access::Scope::new("", "Shared".into()))
         .await
         .unwrap();
 

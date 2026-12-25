@@ -104,10 +104,11 @@ pub async fn restore(
     let occupied = tokio::fs::symlink_metadata(&original).await.is_ok();
     let target = if occupied {
         if !rename {
-            return Err(AppError::Conflict(format!(
-                "'{}' already exists",
-                entry.original_path
-            )));
+            let name = original
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            return Err(AppError::Conflict(format!("'{name}' already exists")));
         }
         unique_restore_path(&original).await?
     } else {

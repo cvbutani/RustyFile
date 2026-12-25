@@ -7,9 +7,8 @@ use serde::Deserialize;
 use tokio_util::io::ReaderStream;
 
 use crate::api::middleware::auth::require_auth;
-use crate::db::user_repo;
 use crate::error::AppError;
-use crate::services::file_ops;
+use crate::services::access::Caller;
 use crate::services::thumbnail::ThumbnailGenerator;
 use crate::state::AppState;
 
@@ -49,7 +48,7 @@ pub(crate) async fn thumbnail(
     State(state): State<AppState>,
     Path(user_path): Path<String>,
     Query(query): Query<ThumbQuery>,
-    Extension(_user): Extension<user_repo::User>,
+    Extension(caller): Extension<Caller>,
 ) -> Result<Response<Body>, AppError> {
     let size = query.size.unwrap_or(DEFAULT_SIZE);
     if !ALLOWED_SIZES.contains(&size) {
@@ -58,7 +57,10 @@ pub(crate) async fn thumbnail(
         )));
     }
 
-    let resolved = file_ops::safe_resolve(&state.canonical_root, &user_path)?;
+    let resolved = caller
+        .scope
+        .resolve(&state.canonical_root, &user_path)?
+        .path;
 
     let thumb_path = state.thumb_worker.get_or_generate(&resolved, size).await?;
 
@@ -74,6 +76,8 @@ pub(crate) async fn thumbnail(
         .header(header::CONTENT_TYPE, "image/jpeg")
         .header(header::CONTENT_LENGTH, meta.len())
         .header(header::CACHE_CONTROL, THUMB_CACHE_CONTROL)
+        // The same path is another file for another user of this browser.
+        .header(header::VARY, "Cookie, Authorization")
         .body(body)?)
 }
 

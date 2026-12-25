@@ -80,6 +80,8 @@ pub struct AppState {
     /// requests whose credential was revoked while they were parsing a body.
     pub media_secret_epoch: Arc<AtomicU64>,
     pub canonical_root: Arc<PathBuf>,
+    /// Name of the shared folder in users' roots.
+    pub shared_name: Arc<str>,
     pub login_limiter: Arc<IpRateLimiter>,
     /// Per-account failed password attempts (independent of the 2FA bucket).
     pub password_limiter: Arc<IpRateLimiter>,

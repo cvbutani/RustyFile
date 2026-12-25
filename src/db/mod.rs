@@ -248,6 +248,20 @@ pub async fn run_migrations(pool: &Pool) -> anyhow::Result<()> {
             )?;
         }
 
+        if current_version < 15 {
+            tracing::info!("Applying migration V15: users and access");
+            conn.execute_batch(include_str!("../../migrations/V15__users_access.sql"))?;
+        }
+
+        if current_version < 16 {
+            tracing::info!("Applying migration V16: activity log");
+            conn.execute_batch(include_str!("../../migrations/V16__activity.sql"))?;
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES ('schema_version', 16)",
+                [],
+            )?;
+        }
+
         Ok::<_, rusqlite::Error>(())
     })
     .await

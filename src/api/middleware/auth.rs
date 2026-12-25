@@ -6,7 +6,8 @@ use axum::response::Response;
 use crate::api::auth::extract_token;
 use crate::db::{session_repo, token_repo, user_repo};
 use crate::error::AppError;
-use crate::services::media_sign::{now_unix, verify_media_signature};
+use crate::services::access::{Caller, ClientKind};
+use crate::services::media_sign::{now_unix, verify_for_user};
 use crate::state::AppState;
 
 /// How the current request authenticated.
@@ -106,6 +107,7 @@ pub(crate) async fn authenticate_api_token(
     let user = user_repo::find_by_id(&state.db, api_token.user_id)
         .await?
         .ok_or_else(|| AppError::Unauthorized("User not found".into()))?;
+    require_enabled(&user)?;
 
     Ok((
         user,
@@ -115,6 +117,13 @@ pub(crate) async fn authenticate_api_token(
             expires_at: api_token.expires_at.map(|at| at.max(0) as u64),
         },
     ))
+}
+
+pub(crate) fn require_enabled(user: &user_repo::User) -> Result<(), AppError> {
+    if user.disabled {
+        return Err(AppError::Unauthorized("Account is disabled".into()));
+    }
+    Ok(())
 }
 
 /// Re-checks that the credential behind an established request (e.g. a
@@ -151,23 +160,29 @@ pub(crate) async fn require_fresh_principal(
 }
 
 /// Authorizes read-only media GETs with either a valid signed URL or normal
-/// bearer/cookie authentication. Invalid or expired signatures fall through to
-/// normal auth.
+/// bearer/cookie authentication, and says which user they act for. Invalid or
+/// expired signatures fall through to normal auth.
 pub(crate) async fn authorize_media_request(
     state: &AppState,
     headers: &HeaderMap,
     signed: Option<&SignedMediaParams<'_>>,
-) -> Result<MediaAuth, AppError> {
+) -> Result<(MediaAuth, Caller), AppError> {
     if let Some(params) = signed {
         let path = crate::services::media_sign::normalize_media_path(params.path);
         let secret = state.media_secret_bytes();
-        if verify_media_signature(&secret, path, params.exp, params.sig, now_unix()) {
-            return Ok(MediaAuth::SignedUrl);
+        if let Some(user_id) = verify_for_user(&secret, path, params.exp, params.sig, now_unix()) {
+            let user = user_repo::find_by_id(&state.db, user_id)
+                .await?
+                .ok_or_else(|| AppError::Unauthorized("User not found".into()))?;
+            require_enabled(&user)?;
+            let caller = Caller::new(state, &user, ClientKind::SignedUrl);
+            return Ok((MediaAuth::SignedUrl, caller));
         }
     }
 
-    authenticate_headers(state, headers).await?;
-    Ok(MediaAuth::Session)
+    let (user, principal) = authenticate_headers(state, headers).await?;
+    let caller = Caller::from_principal(state, &user, &principal);
+    Ok((MediaAuth::Session, caller))
 }
 
 pub async fn require_auth(
@@ -177,6 +192,9 @@ pub async fn require_auth(
 ) -> Result<Response, AppError> {
     let (user, principal) = authenticate_headers(&state, request.headers()).await?;
 
+    request
+        .extensions_mut()
+        .insert(Caller::from_principal(&state, &user, &principal));
     request.extensions_mut().insert(principal);
     request.extensions_mut().insert(user);
 

@@ -1,7 +1,7 @@
 //! Delta sync: the incremental change feed mobile clients replay after being
 //! offline. Each entry has a monotonic id that doubles as the cursor.
 
-use axum::extract::{Query, State};
+use axum::extract::{Extension, Query, State};
 use axum::middleware;
 use axum::routing::get;
 use axum::{Json, Router};
@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::middleware::auth::require_auth;
 use crate::error::AppError;
+use crate::services::access::{Caller, Scope};
 use crate::services::change_log::{self, Change};
 use crate::state::AppState;
 
@@ -50,6 +51,7 @@ pub(crate) struct ChangesResponse {
 )]
 pub(crate) async fn list_changes(
     State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
     Query(query): Query<ChangesQuery>,
 ) -> Result<Json<ChangesResponse>, AppError> {
     let since = query.since.unwrap_or(0).max(0);
@@ -74,12 +76,43 @@ pub(crate) async fn list_changes(
     let (changes, has_more) = change_log::list_since(&state.db, since, limit).await?;
     let next_cursor = changes.last().map(|c| c.id).unwrap_or(since);
 
+    // The cursor counts every row, so a page may hold fewer than `limit`.
+    let changes = changes
+        .into_iter()
+        .filter_map(|change| seen_by(&caller.scope, change))
+        .collect();
+
     Ok(Json(ChangesResponse {
         changes,
         next_cursor,
         has_more,
         reset: false,
     }))
+}
+
+/// The change as this user may see it. A rename into their folders reads as
+/// a creation and one out of them as a deletion, so neither names the far end.
+fn seen_by(scope: &Scope, mut change: Change) -> Option<Change> {
+    let visible = |path: &str| scope.virtual_path(path).filter(|p| !p.is_empty());
+    let new = visible(&change.path);
+    let old = change.old_path.as_deref().and_then(visible);
+    let was_rename = change.old_path.is_some();
+    match (new, old) {
+        (Some(new), old) => {
+            if was_rename && old.is_none() {
+                change.kind = "created".into();
+            }
+            change.path = new;
+            change.old_path = old;
+        }
+        (None, Some(old)) => {
+            change.kind = "deleted".into();
+            change.path = old;
+            change.old_path = None;
+        }
+        (None, None) => return None,
+    }
+    Some(change)
 }
 
 pub fn routes(state: AppState) -> Router<AppState> {

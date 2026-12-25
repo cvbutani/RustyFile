@@ -95,9 +95,12 @@ pub(crate) async fn playlist(
         }
         _ => None,
     };
-    let auth = authorize_media_request(&state, &headers, signed.as_ref()).await?;
+    let (auth, caller) = authorize_media_request(&state, &headers, signed.as_ref()).await?;
 
-    let resolved = file_ops::safe_resolve(&state.canonical_root, source_path)?;
+    let resolved = caller
+        .scope
+        .resolve(&state.canonical_root, source_path)?
+        .path;
 
     let meta = tokio::fs::metadata(&resolved)
         .await
@@ -135,7 +138,11 @@ pub(crate) async fn playlist(
 
     let m3u8 = match (auth, signed) {
         (MediaAuth::SignedUrl, Some(signed)) => {
-            rewrite_playlist_segments(&m3u8, &canonical_rel, signed.exp, signed.sig)
+            let path = caller
+                .scope
+                .virtual_path(&canonical_rel)
+                .unwrap_or_default();
+            rewrite_playlist_segments(&m3u8, &path, signed.exp, signed.sig)
         }
         _ => m3u8,
     };
@@ -174,7 +181,7 @@ pub(crate) async fn segment(
         (Some(path), Some(exp), Some(sig)) => Some(SignedMediaParams { path, exp, sig }),
         _ => None,
     };
-    let auth = authorize_media_request(&state, &headers, signed.as_ref()).await?;
+    let (auth, caller) = authorize_media_request(&state, &headers, signed.as_ref()).await?;
     if let Some(path) = signed_path {
         file_ops::reject_parent_segments(path)?;
     }
@@ -192,6 +199,12 @@ pub(crate) async fn segment(
         .await
         .ok_or_else(|| AppError::NotFound("Unknown HLS source".into()))?;
 
+    // A source key says nothing about who may watch it.
+    let source_as_seen = caller
+        .scope
+        .virtual_path(&source_path.rel_path)
+        .ok_or_else(|| AppError::NotFound("Unknown HLS source".into()))?;
+
     // Every index costs an ffmpeg run and a cache file: only serve real ones.
     if segment_index >= source_path.segment_count {
         return Err(AppError::NotFound("Segment out of range".into()));
@@ -201,7 +214,7 @@ pub(crate) async fn segment(
     // of a different cached source via its source_key.
     if auth == MediaAuth::SignedUrl {
         match signed_path {
-            Some(path) if path == source_path.rel_path => {}
+            Some(path) if path == source_as_seen => {}
             _ => {
                 return Err(AppError::Forbidden(
                     "Signed URL is not valid for this HLS source".into(),

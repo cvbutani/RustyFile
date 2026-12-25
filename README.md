@@ -189,6 +189,7 @@ CLI flags  >  Environment variables (RUSTYFILE_*)  >  config.toml  >  Defaults
 | `--session-max-age-hours` | `RUSTYFILE_SESSION_MAX_AGE_HOURS` | `720` | Longest a web session can be kept alive by refreshing (0 = no limit) |
 | `--changes-retention-days` | `RUSTYFILE_CHANGES_RETENTION_DAYS` | `30` | Days to keep the delta-sync change journal (0 = forever) |
 | `--trash-retention-days` | `RUSTYFILE_TRASH_RETENTION_DAYS` | `30` | Days to keep trashed items (0 = forever) |
+| `--activity-retention-days` | `RUSTYFILE_ACTIVITY_RETENTION_DAYS` | `90` | Days to keep the activity log (0 = forever) |
 | `--max-versions-per-file` | `RUSTYFILE_MAX_VERSIONS_PER_FILE` | `10` | Maximum versions kept per file (0 = unlimited) |
 | `--version-retention-days` | `RUSTYFILE_VERSION_RETENTION_DAYS` | `90` | Days to keep file versions (0 = forever) |
 | `--dav-enabled` | `RUSTYFILE_DAV_ENABLED` | `false` | Serve the root over WebDAV at `/dav` |

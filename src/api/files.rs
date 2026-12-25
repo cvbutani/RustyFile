@@ -6,8 +6,9 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
 use crate::api::middleware::auth::{require_auth, require_fresh_principal, Principal};
-use crate::db::user_repo;
 use crate::error::AppError;
+use crate::services::access::{self, Caller};
+use crate::services::activity::{self, Action};
 use crate::services::change_log::{self, ChangeKind};
 use crate::services::file_ops;
 use crate::services::search_index::SearchIndex;
@@ -132,9 +133,9 @@ pub(crate) struct MutationResponse {
 pub(crate) async fn browse_root(
     State(state): State<AppState>,
     Query(query): Query<BrowseQuery>,
-    Extension(_user): Extension<user_repo::User>,
+    Extension(caller): Extension<Caller>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    browse_inner(state, String::new(), query).await
+    browse_inner(state, caller, String::new(), query).await
 }
 
 #[utoipa::path(
@@ -157,17 +158,21 @@ pub(crate) async fn browse(
     State(state): State<AppState>,
     Path(user_path): Path<String>,
     Query(query): Query<BrowseQuery>,
-    Extension(_user): Extension<user_repo::User>,
+    Extension(caller): Extension<Caller>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    browse_inner(state, user_path, query).await
+    browse_inner(state, caller, user_path, query).await
 }
 
 async fn browse_inner(
     state: AppState,
+    caller: Caller,
     user_path: String,
     query: BrowseQuery,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    let resolved = file_ops::safe_resolve(&state.canonical_root, &user_path)?;
+    let access::Resolved {
+        path: resolved,
+        rel,
+    } = caller.scope.resolve(&state.canonical_root, &user_path)?;
 
     let ascending = query.order.as_deref().unwrap_or("asc") != "desc";
     let order = if ascending { "asc" } else { "desc" };
@@ -209,13 +214,31 @@ async fn browse_inner(
             .await?;
 
         // Sort via an index vector to avoid deep-cloning the entire DirListing.
-        let items = &cached.items;
+        // The shared folder appears at the top of the user's own folder.
+        let shared = if rel == caller.scope.home() {
+            let root = &state.canonical_root;
+            file_ops::file_info(root, &root.join(access::SHARED_DIR))
+                .await
+                .ok()
+                .map(|mut entry| {
+                    entry.name = caller.scope.shared_name().to_string();
+                    entry
+                })
+        } else {
+            None
+        };
+        let mut items: Vec<&file_ops::FileEntry> = cached.items.iter().collect();
+        let mut num_dirs = cached.num_dirs;
+        if let Some(shared) = &shared {
+            items.push(shared);
+            num_dirs += 1;
+        }
         let sort_field = &query.sort;
 
         let mut indices: Vec<usize> = (0..items.len()).collect();
         indices.sort_by(|&i, &j| {
-            let a = &items[i];
-            let b = &items[j];
+            let a = items[i];
+            let b = items[j];
 
             match (a.is_dir, b.is_dir) {
                 (true, false) => return std::cmp::Ordering::Less,
@@ -243,7 +266,7 @@ async fn browse_inner(
             }
         });
 
-        let sorted_items: Vec<&file_ops::FileEntry> = indices.iter().map(|&i| &items[i]).collect();
+        let sorted_items: Vec<&file_ops::FileEntry> = indices.iter().map(|&i| items[i]).collect();
 
         let total = sorted_items.len();
         let page_end = match limit {
@@ -267,10 +290,17 @@ async fn browse_inner(
         };
 
         // Build response JSON directly from the Arc without cloning the listing.
+        let page: Vec<file_ops::FileEntry> = page
+            .iter()
+            .filter_map(|entry| {
+                let mut entry = (*entry).clone();
+                caller.scope.present(&mut entry).then_some(entry)
+            })
+            .collect();
         let response = serde_json::json!({
-            "path": cached.path,
+            "path": caller.scope.virtual_path(&rel).unwrap_or_default(),
             "items": page,
-            "num_dirs": cached.num_dirs,
+            "num_dirs": num_dirs,
             "num_files": cached.num_files,
             "total": if limit.is_some() { Some(total) } else { cached.total },
             "truncated": cached.truncated,
@@ -279,7 +309,10 @@ async fn browse_inner(
 
         Ok(Json(response))
     } else {
-        let entry = file_ops::file_info(&state.canonical_root, &resolved).await?;
+        let mut entry = file_ops::file_info(&state.canonical_root, &resolved).await?;
+        if !caller.scope.present(&mut entry) {
+            return Err(AppError::NotFound("Path not found".into()));
+        }
 
         let content = if query.content.unwrap_or(false) {
             let is_text = entry
@@ -350,19 +383,18 @@ async fn browse_inner(
 pub(crate) async fn save_file(
     State(state): State<AppState>,
     Path(user_path): Path<String>,
-    Extension(_user): Extension<user_repo::User>,
+    Extension(caller): Extension<Caller>,
     Extension(principal): Extension<Principal>,
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Result<(StatusCode, HeaderMap, Json<MutationResponse>), AppError> {
     require_fresh_principal(&state, &principal).await?;
-    let resolved = file_ops::safe_resolve(&state.canonical_root, &user_path)?;
-    if resolved == *state.canonical_root {
-        return Err(AppError::Forbidden(
-            "Cannot write to the root directory".into(),
-        ));
-    }
-    let rel_path = rel_path_of(&state.canonical_root, &resolved);
+    let access::Resolved {
+        path: resolved,
+        rel: rel_path,
+    } = caller
+        .scope
+        .resolve_mutable(&state.canonical_root, &user_path)?;
 
     let existing_metadata = tokio::fs::metadata(&resolved).await.ok();
     check_preconditions(&headers, existing_metadata.as_ref())?;
@@ -371,6 +403,12 @@ pub(crate) async fn save_file(
     if let Some(name) = resolved.file_name().and_then(|n| n.to_str()) {
         file_ops::check_blocked_extension(name, &state.blocked_extensions)?;
     }
+
+    let replaced = existing_metadata.as_ref().map_or(0, |m| m.len());
+    let added = (body.len() as u64).saturating_sub(replaced);
+    caller
+        .check_quota(&state.canonical_root, &rel_path, added)
+        .await?;
 
     // Snapshot the previous content before overwriting it.
     let new_hash = blake3::hash(&body).to_hex().to_string();
@@ -394,6 +432,12 @@ pub(crate) async fn save_file(
     }
 
     change_log::record_best_effort(&state.db, &rel_path, ChangeKind::Modified, None).await;
+    let action = if existing_metadata.is_some() {
+        Action::Edit
+    } else {
+        Action::Upload
+    };
+    activity::record(&state.db, &caller, action, Some(&rel_path), None).await;
 
     let indexer = state.search_indexer.clone();
     let idx_path = rel_path;
@@ -435,7 +479,7 @@ pub(crate) async fn save_file(
 pub(crate) async fn create(
     State(state): State<AppState>,
     Path(user_path): Path<String>,
-    Extension(_user): Extension<user_repo::User>,
+    Extension(caller): Extension<Caller>,
     Extension(principal): Extension<Principal>,
     Json(body): Json<CreateBody>,
 ) -> Result<(StatusCode, Json<MutationResponse>), AppError> {
@@ -449,8 +493,12 @@ pub(crate) async fn create(
         }
     }
 
-    let resolved = file_ops::safe_resolve(&state.canonical_root, &user_path)?;
-    let rel_path = rel_path_of(&state.canonical_root, &resolved);
+    let access::Resolved {
+        path: resolved,
+        rel: rel_path,
+    } = caller
+        .scope
+        .resolve_mutable(&state.canonical_root, &user_path)?;
 
     file_ops::create_directory(&resolved).await?;
 
@@ -460,6 +508,14 @@ pub(crate) async fn create(
     }
 
     change_log::record_best_effort(&state.db, &rel_path, ChangeKind::Created, None).await;
+    activity::record(
+        &state.db,
+        &caller,
+        Action::CreateFolder,
+        Some(&rel_path),
+        None,
+    )
+    .await;
 
     let indexer = state.search_indexer.clone();
     let idx_path = rel_path;
@@ -544,13 +600,13 @@ pub(crate) async fn remove(
     State(state): State<AppState>,
     Path(user_path): Path<String>,
     Query(query): Query<DeleteQuery>,
-    Extension(_user): Extension<user_repo::User>,
+    Extension(caller): Extension<Caller>,
     Extension(principal): Extension<Principal>,
     headers: HeaderMap,
 ) -> Result<Json<MutationResponse>, AppError> {
     require_fresh_principal(&state, &principal).await?;
     let permanent = query.permanent.unwrap_or(false);
-    let message = remove_path(&state, &user_path, permanent, &headers).await?;
+    let message = remove_path(&state, &caller, &user_path, permanent, &headers).await?;
     Ok(Json(MutationResponse { message }))
 }
 
@@ -558,17 +614,17 @@ pub(crate) async fn remove(
 /// message for the client. The caller has already checked the principal.
 pub(crate) async fn remove_path(
     state: &AppState,
+    caller: &Caller,
     user_path: &str,
     permanent: bool,
     headers: &HeaderMap,
 ) -> Result<String, AppError> {
-    let resolved = file_ops::safe_resolve(&state.canonical_root, user_path)?;
-    if resolved == *state.canonical_root {
-        return Err(AppError::Forbidden(
-            "Cannot remove the root directory".into(),
-        ));
-    }
-    let rel_path = rel_path_of(&state.canonical_root, &resolved);
+    let access::Resolved {
+        path: resolved,
+        rel: rel_path,
+    } = caller
+        .scope
+        .resolve_mutable(&state.canonical_root, user_path)?;
 
     // Need is_dir before removal to choose index removal strategy.
     let metadata = tokio::fs::metadata(&resolved)
@@ -608,6 +664,12 @@ pub(crate) async fn remove_path(
     }
 
     change_log::record_best_effort(&state.db, &rel_path, ChangeKind::Deleted, None).await;
+    let action = if permanent {
+        Action::Delete
+    } else {
+        Action::Trash
+    };
+    activity::record(&state.db, caller, action, Some(&rel_path), None).await;
 
     // Drop cached HLS sources/segments for the removed file or tree.
     crate::api::hls::evict_hls_sources(state, &resolved, is_dir).await;
@@ -643,7 +705,7 @@ pub(crate) async fn remove_path(
 pub(crate) async fn rename_item(
     State(state): State<AppState>,
     Path(user_path): Path<String>,
-    Extension(_user): Extension<user_repo::User>,
+    Extension(caller): Extension<Caller>,
     Extension(principal): Extension<Principal>,
     headers: HeaderMap,
     Json(body): Json<RenameBody>,
@@ -651,6 +713,7 @@ pub(crate) async fn rename_item(
     require_fresh_principal(&state, &principal).await?;
     rename_path(
         &state,
+        &caller,
         &user_path,
         &body.destination,
         body.overwrite,
@@ -666,18 +729,15 @@ pub(crate) async fn rename_item(
 /// checked the principal.
 pub(crate) async fn rename_path(
     state: &AppState,
+    caller: &Caller,
     user_path: &str,
     destination: &str,
     overwrite: bool,
     headers: &HeaderMap,
 ) -> Result<(), AppError> {
-    let from = file_ops::safe_resolve(&state.canonical_root, user_path)?;
-    let to = file_ops::safe_resolve(&state.canonical_root, destination)?;
-    if to == *state.canonical_root || from == *state.canonical_root {
-        return Err(AppError::Forbidden(
-            "Cannot rename the root directory".into(),
-        ));
-    }
+    let root = &state.canonical_root;
+    let from = caller.scope.resolve_mutable(root, user_path)?.path;
+    let to = caller.scope.resolve_mutable(root, destination)?.path;
     let to = file_ops::case_only_target(&from, to, destination);
     if to != from && to.starts_with(&from) {
         return Err(AppError::BadRequest(
@@ -699,8 +759,23 @@ pub(crate) async fn rename_path(
         .map_err(|_| AppError::NotFound("Path not found".into()))?;
     check_preconditions(headers, Some(&metadata))?;
 
+    // Moving something into the private folder counts against the quota.
+    if caller.quota_bytes.is_some() {
+        let source = from.clone();
+        let size = if from_is_dir {
+            tokio::task::spawn_blocking(move || access::folder_size(&source))
+                .await
+                .map_err(|e| AppError::Internal(format!("quota task failed: {e}")))?
+        } else {
+            metadata.len()
+        };
+        // A resolved source outside the shared folder is in the private one.
+        if old_rel.starts_with(access::SHARED_DIR) {
+            caller.check_quota(root, &new_rel, size).await?;
+        }
+    }
+
     // Which metadata belongs to live files can only be told before the rename.
-    let root = &state.canonical_root;
     let favorites = crate::api::favorites::live_favorites(&state.db, root, &old_rel)
         .await
         .unwrap_or_else(|e| {
@@ -741,6 +816,14 @@ pub(crate) async fn rename_path(
     }
 
     change_log::record_best_effort(&state.db, &new_rel, ChangeKind::Renamed, Some(&old_rel)).await;
+    activity::record(
+        &state.db,
+        caller,
+        Action::Move,
+        Some(&old_rel),
+        Some(&new_rel),
+    )
+    .await;
 
     crate::api::hls::evict_hls_sources(state, &from, from_is_dir).await;
 

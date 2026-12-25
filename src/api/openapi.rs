@@ -16,8 +16,9 @@ use utoipa::{Modify, OpenApi};
 
 use crate::api::middleware::auth::require_auth;
 use crate::api::{
+    activity,
     archive, auth, changes, download, events, favorites, files, health, hls, media, ops, search,
-    setup, system, thumbs, tokens, trash, tus, versions,
+    setup, system, thumbs, tokens, trash, tus, users, versions,
 };
 use crate::services::file_ops;
 use crate::services::search_index::{FileType, SearchHit, SearchResults, SearchScope};
@@ -52,7 +53,8 @@ impl Modify for SecurityAddon {
     info(
         title = "RustyFile API",
         version = env!("CARGO_PKG_VERSION"),
-        description = "Single-owner self-hosted file drive. Authenticate protected requests with \
+        description = "Self-hosted file drive. Each user has a private folder and everyone shares one. \
+                       Authenticate protected requests with \
                        `Authorization: Bearer <session-jwt-or-api-token>`. API tokens are created in \
                        the web UI (Settings) and are the recommended credential for mobile clients."
     ),
@@ -71,6 +73,12 @@ impl Modify for SecurityAddon {
         tokens::list_tokens,
         tokens::create_token,
         tokens::revoke_token,
+        auth::me,
+        users::list_users,
+        users::create_user,
+        users::update_user,
+        users::delete_user,
+        activity::list_activity,
         files::browse_root,
         files::browse,
         files::save_file,
@@ -132,6 +140,13 @@ impl Modify for SecurityAddon {
         tokens::TokenListResponse,
         tokens::CreatedTokenView,
         tokens::CreateTokenRequest,
+        auth::MeResponse,
+        users::UserEntry,
+        users::UserListResponse,
+        users::CreateUserRequest,
+        users::UpdateUserRequest,
+        activity::ActivityEntry,
+        activity::ActivityResponse,
         crate::db::user_repo::User,
         file_ops::FileEntry,
         file_ops::DirListing,
@@ -176,6 +191,8 @@ impl Modify for SecurityAddon {
         (name = "setup", description = "First-run onboarding"),
         (name = "auth", description = "Web session authentication"),
         (name = "tokens", description = "Personal API tokens for mobile clients"),
+        (name = "users", description = "User administration"),
+        (name = "activity", description = "Who did what"),
         (name = "files", description = "File browsing, editing and search"),
         (name = "uploads", description = "TUS 1.0.0 resumable uploads"),
         (name = "media", description = "Thumbnails and HLS video streaming"),

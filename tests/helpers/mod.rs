@@ -61,6 +61,7 @@ impl TestApp {
             api_token_expiry_days: 0,
             changes_retention_days: 30,
             trash_retention_days: 30,
+            activity_retention_days: 90,
             max_versions_per_file: 10,
             version_retention_days: 90,
             dav_enabled: false,
@@ -90,6 +91,11 @@ impl TestApp {
                 .canonicalize()
                 .expect("Root temp dir must be canonicalizable"),
         );
+
+        let shared_name =
+            rustyfile::services::access::ensure_shared_folder(&pool, &canonical_root)
+                .await
+                .expect("Failed to create the shared folder");
 
         let login_limiter =
             rustyfile::state::new_rate_limiter(std::num::NonZeroU32::new(100).unwrap(), 60);
@@ -153,6 +159,7 @@ impl TestApp {
             ))),
             media_secret_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             canonical_root,
+            shared_name,
             login_limiter,
             password_limiter,
             account_limiter,

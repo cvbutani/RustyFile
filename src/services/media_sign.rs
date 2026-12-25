@@ -100,6 +100,28 @@ pub fn verify_media_signature(
     mac.verify_slice(&sig_bytes).is_ok()
 }
 
+/// Signs `path` as `user_id` sees it. The signature carries the id, so a
+/// signed request is confined to that user's folders.
+pub fn sign_for_user(
+    secret: &[u8],
+    user_id: i64,
+    path: &str,
+    now: u64,
+    ttl_secs: u64,
+) -> (u64, String) {
+    let scoped = format!("{user_id}:{}", normalize_media_path(path));
+    let (exp, mac) = sign_media_path(secret, &scoped, now, ttl_secs);
+    (exp, format!("{user_id}.{mac}"))
+}
+
+/// The user a signature made by [`sign_for_user`] belongs to, if it is valid.
+pub fn verify_for_user(secret: &[u8], path: &str, exp: u64, sig: &str, now: u64) -> Option<i64> {
+    let (user_id, mac) = sig.split_once('.')?;
+    let user_id: i64 = user_id.parse().ok()?;
+    let scoped = format!("{user_id}:{}", normalize_media_path(path));
+    verify_media_signature(secret, &scoped, exp, mac, now).then_some(user_id)
+}
+
 /// Percent-encodes a root-relative path for use in a URL path, preserving `/`
 /// separators and RFC 3986 unreserved characters.
 pub fn encode_media_path(path: &str) -> String {

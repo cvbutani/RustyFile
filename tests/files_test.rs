@@ -23,11 +23,12 @@ async fn list_root_directory() {
     assert_eq!(resp.status(), 200);
 
     let json: serde_json::Value = resp.json().await.expect("Failed to parse listing");
-    assert_eq!(json["num_dirs"], 1, "Expected 1 directory");
+    // `subdir` and the shared folder.
+    assert_eq!(json["num_dirs"], 2, "Expected 2 directories");
     assert_eq!(json["num_files"], 2, "Expected 2 files");
 
     let items = json["items"].as_array().expect("items should be an array");
-    assert_eq!(items.len(), 3, "Expected 3 total items");
+    assert_eq!(items.len(), 4, "Expected 4 total items");
 }
 
 #[tokio::test]
@@ -203,7 +204,8 @@ async fn directory_listing_paginates_without_duplicates() {
         assert_eq!(resp.status(), 200);
 
         let body: serde_json::Value = resp.json().await.expect("Failed to parse listing");
-        assert_eq!(body["total"], 25);
+        // 25 files and the shared folder.
+        assert_eq!(body["total"], 26);
 
         for item in body["items"].as_array().expect("items array") {
             let name = item["name"].as_str().unwrap().to_string();
@@ -216,7 +218,7 @@ async fn directory_listing_paginates_without_duplicates() {
         }
     }
 
-    assert_eq!(seen.len(), 25, "every file should appear exactly once");
+    assert_eq!(seen.len(), 26, "every entry should appear exactly once");
 }
 
 #[tokio::test]
@@ -515,6 +517,8 @@ fn names_in(app: &TestApp, dir: &str) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(app.root_dir.path().join(dir))
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
+        // The shared folder is part of every installation.
+        .filter(|name| name != ".rustyfile_shared")
         .collect();
     names.sort();
     names

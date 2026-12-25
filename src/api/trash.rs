@@ -12,6 +12,8 @@ use crate::api::middleware::auth::{require_auth, require_fresh_principal, Princi
 use crate::api::BULK_BODY_LIMIT_BYTES;
 use crate::db::trash_repo::{self, TrashEntry};
 use crate::error::AppError;
+use crate::services::access::{self, Caller};
+use crate::services::activity::{self, Action};
 use crate::services::change_log::{self, ChangeKind};
 use crate::services::search_index::SearchIndex;
 use crate::services::trash;
@@ -98,17 +100,64 @@ pub struct TrashBulkResponse {
 )]
 pub(crate) async fn list_trash(
     State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
 ) -> Result<Json<TrashListResponse>, AppError> {
-    let entries = trash_repo::list(&state.db).await?;
+    let entries = trash_repo::list(&state.db)
+        .await?
+        .into_iter()
+        .filter_map(|mut entry| {
+            entry.original_path = seen_as(&caller, &entry.original_path)?;
+            Some(entry)
+        })
+        .collect();
     Ok(Json(TrashListResponse { entries }))
 }
 
-/// Restores one entry and records it in the change journal. Returns where it
-/// went and whether it is a folder; the caller indexes it with [`reindex`].
-async fn restore_one(state: &AppState, id: i64, rename: bool) -> Result<(String, bool), AppError> {
-    let entry = trash_repo::find(&state.db, id)
+/// How the caller names what was at `stored`, or `None` if it is not theirs.
+fn seen_as(caller: &Caller, stored: &str) -> Option<String> {
+    caller
+        .scope
+        .virtual_path(stored)
+        .filter(|path| !path.is_empty())
+}
+
+/// An entry from the caller's folders. Ids are global, so another user's entry
+/// answers as if it did not exist.
+async fn find_visible(state: &AppState, caller: &Caller, id: i64) -> Result<TrashEntry, AppError> {
+    trash_repo::find(&state.db, id)
         .await?
+        .filter(|entry| seen_as(caller, &entry.original_path).is_some())
+        .ok_or_else(|| AppError::NotFound("Trash entry not found".into()))
+}
+
+/// Restores one entry and records it in the change journal. Returns where it
+/// went (a stored path) and whether it is a folder; the caller indexes it with
+/// [`reindex`].
+async fn restore_one(
+    state: &AppState,
+    caller: &Caller,
+    id: i64,
+    rename: bool,
+) -> Result<(String, bool), AppError> {
+    let entry = find_visible(state, caller, id).await?;
+    // The folder it came from may since have become a link to somewhere else.
+    let original = seen_as(caller, &entry.original_path)
         .ok_or_else(|| AppError::NotFound("Trash entry not found".into()))?;
+    caller.scope.resolve(&state.canonical_root, &original)?;
+    if caller.quota_bytes.is_some() {
+        let size = match entry.size_bytes {
+            Some(size) => size.max(0) as u64,
+            None => {
+                let payload = trash::trash_dir(&state.config.data_dir).join(&entry.trashed_name);
+                tokio::task::spawn_blocking(move || access::folder_size(&payload))
+                    .await
+                    .map_err(|e| AppError::Internal(format!("quota task failed: {e}")))?
+            }
+        };
+        caller
+            .check_quota(&state.canonical_root, &entry.original_path, size)
+            .await?;
+    }
 
     let path = trash::restore(
         &state.db,
@@ -121,6 +170,7 @@ async fn restore_one(state: &AppState, id: i64, rename: bool) -> Result<(String,
     .await?;
 
     change_log::record_best_effort(&state.db, &path, ChangeKind::Created, None).await;
+    activity::record(&state.db, caller, Action::Restore, Some(&path), None).await;
     Ok((path, entry.is_dir))
 }
 
@@ -162,11 +212,14 @@ fn reindex(state: &AppState, restored: Vec<(String, bool)>) {
 )]
 pub(crate) async fn restore_entry(
     State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
     Path(id): Path<i64>,
     Query(query): Query<RestoreQuery>,
 ) -> Result<Json<RestoreResponse>, AppError> {
-    let (path, is_dir) = restore_one(&state, id, query.rename.unwrap_or(false)).await?;
+    let rename = query.rename.unwrap_or(false);
+    let (path, is_dir) = restore_one(&state, &caller, id, rename).await?;
     reindex(&state, vec![(path.clone(), is_dir)]);
+    let path = seen_as(&caller, &path).unwrap_or_default();
 
     Ok(Json(RestoreResponse {
         message: format!("Restored to {path}"),
@@ -188,9 +241,19 @@ pub(crate) async fn restore_entry(
 )]
 pub(crate) async fn purge_entry(
     State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
     Path(id): Path<i64>,
 ) -> Result<StatusCode, AppError> {
+    let entry = find_visible(&state, &caller, id).await?;
     trash::purge(&state.db, &state.config.data_dir, &state.canonical_root, id).await?;
+    activity::record(
+        &state.db,
+        &caller,
+        Action::Purge,
+        Some(&entry.original_path),
+        None,
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -212,6 +275,7 @@ pub(crate) async fn purge_entry(
 )]
 pub(crate) async fn restore_entries(
     State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
     Extension(principal): Extension<Principal>,
     Json(body): Json<BulkRestoreRequest>,
 ) -> Result<Json<TrashBulkResponse>, AppError> {
@@ -221,10 +285,10 @@ pub(crate) async fn restore_entries(
         let mut results = Vec::with_capacity(body.ids.len());
         let mut restored = Vec::new();
         for id in body.ids {
-            results.push(match restore_one(&state, id, body.rename).await {
+            results.push(match restore_one(&state, &caller, id, body.rename).await {
                 Ok((path, is_dir)) => {
                     restored.push((path.clone(), is_dir));
-                    TrashItemResult::done(id, Some(path))
+                    TrashItemResult::done(id, seen_as(&caller, &path))
                 }
                 Err(e) => TrashItemResult::failed(id, e),
             });
@@ -250,10 +314,13 @@ pub(crate) async fn restore_entries(
 )]
 pub(crate) async fn empty_trash(
     State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
     Extension(principal): Extension<Principal>,
 ) -> Result<Json<TrashBulkResponse>, AppError> {
     require_fresh_principal(&state, &principal).await?;
-    let entries = trash_repo::list(&state.db).await?;
+    // Only what the caller can see: the rest is other users' trash.
+    let mut entries = trash_repo::list(&state.db).await?;
+    entries.retain(|entry| seen_as(&caller, &entry.original_path).is_some());
     let task = tokio::spawn(async move {
         let mut results = Vec::with_capacity(entries.len());
         for entry in entries {
@@ -264,6 +331,16 @@ pub(crate) async fn empty_trash(
                 entry.id,
             )
             .await;
+            if purged.is_ok() {
+                activity::record(
+                    &state.db,
+                    &caller,
+                    Action::Purge,
+                    Some(&entry.original_path),
+                    None,
+                )
+                .await;
+            }
             results.push(match purged {
                 Ok(()) => TrashItemResult::done(entry.id, None),
                 Err(e) => TrashItemResult::failed(entry.id, e),

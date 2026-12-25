@@ -266,6 +266,9 @@ pub(crate) async fn list_directory(
     let mut total_count: usize = 0;
 
     while let Some(entry) = entries.next_entry().await.map_err(AppError::Io)? {
+        if crate::services::access::is_reserved_name(&entry.file_name().to_string_lossy()) {
+            continue;
+        }
         total_count += 1;
 
         if items.len() >= max_items {

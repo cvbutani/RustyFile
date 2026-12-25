@@ -1,3 +1,5 @@
+pub mod access;
+pub mod activity;
 pub mod archive;
 pub mod cache;
 pub mod change_log;

@@ -36,10 +36,14 @@ fn query(q: &str, scope: SearchScope) -> SearchQuery {
     }
 }
 
+fn owner_scope() -> rustyfile::services::access::Scope {
+    rustyfile::services::access::Scope::new("", "Shared".into())
+}
+
 async fn paths(app: &TestApp, q: &str, scope: SearchScope) -> Vec<String> {
     let results = app
         .search_indexer
-        .search(query(q, scope))
+        .search(query(q, scope), &owner_scope())
         .await
         .expect("search failed");
     let mut paths: Vec<String> = results.results.into_iter().map(|h| h.entry.path).collect();
@@ -177,7 +181,7 @@ async fn large_moved_in_tree_is_searchable() {
         loop {
             let total = app
                 .search_indexer
-                .search(query(q, scope))
+                .search(query(q, scope), &owner_scope())
                 .await
                 .unwrap()
                 .total;

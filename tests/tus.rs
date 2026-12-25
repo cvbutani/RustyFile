@@ -406,6 +406,7 @@ async fn spawn_with_max_file_bytes(max_file_bytes: u64) -> TestApp {
         api_token_expiry_days: 0,
         changes_retention_days: 30,
         trash_retention_days: 30,
+        activity_retention_days: 90,
         max_versions_per_file: 10,
         version_retention_days: 90,
         dav_enabled: false,
@@ -438,6 +439,7 @@ async fn spawn_with_max_file_bytes(max_file_bytes: u64) -> TestApp {
         ))),
         media_secret_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         canonical_root,
+        shared_name: "Shared".into(),
         login_limiter: limiter(),
         password_limiter: limiter(),
         account_limiter: limiter(),
@@ -768,6 +770,7 @@ fn root_names(app: &TestApp) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(app.root_dir.path())
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name != ".rustyfile_shared")
         .collect();
     names.sort();
     names

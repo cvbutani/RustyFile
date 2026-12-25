@@ -130,6 +130,10 @@ async fn main() -> anyhow::Result<()> {
     ensure_outside_root(&canonical_root, &config.data_dir, "data_dir")?;
     ensure_outside_root(&canonical_root, &config.cache_dir, "cache_dir")?;
 
+    let shared_name =
+        rustyfile::services::access::ensure_shared_folder(&pool, &canonical_root).await?;
+    rustyfile::services::access::ensure_home_folders(&pool, &canonical_root).await?;
+
     let login_limiter = rustyfile::state::new_rate_limiter(
         std::num::NonZeroU32::new(LOGIN_LIMITER_BURST).unwrap(),
         LOGIN_LIMITER_WINDOW_SECS,
@@ -215,6 +219,7 @@ async fn main() -> anyhow::Result<()> {
         ))),
         media_secret_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         canonical_root,
+        shared_name,
         login_limiter,
         password_limiter,
         account_limiter,
@@ -281,6 +286,13 @@ async fn main() -> anyhow::Result<()> {
         state.config.data_dir.clone(),
         state.canonical_root.clone(),
         state.config.trash_retention_days,
+        shutdown_token.clone(),
+    );
+
+    // Activity log retention.
+    rustyfile::services::activity::spawn_cleanup_task(
+        state.db.clone(),
+        state.config.activity_retention_days,
         shutdown_token.clone(),
     );
 

@@ -7,6 +7,7 @@ use deadpool_sqlite::Pool;
 use rusqlite::{params, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
+use crate::services::access::Scope;
 use crate::services::file_ops::FileEntry;
 
 #[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
@@ -350,7 +351,9 @@ pub struct SearchResults {
 
 #[async_trait::async_trait]
 pub trait SearchIndex: Send + Sync {
-    async fn search(&self, query: SearchQuery) -> anyhow::Result<SearchResults>;
+    /// Matches among the files `access` may see, with paths as that user
+    /// spells them.
+    async fn search(&self, query: SearchQuery, access: &Scope) -> anyhow::Result<SearchResults>;
     async fn full_reindex(&self) -> anyhow::Result<()>;
     async fn upsert(&self, rel_path: &str) -> anyhow::Result<()>;
     async fn remove(&self, rel_path: &str) -> anyhow::Result<()>;
@@ -775,7 +778,12 @@ impl SearchIndex for SearchIndexer {
         Ok(())
     }
 
-    async fn search(&self, query: SearchQuery) -> anyhow::Result<SearchResults> {
+    async fn search(&self, query: SearchQuery, access: &Scope) -> anyhow::Result<SearchResults> {
+        let access = access.clone();
+        let path_prefix = match &query.path {
+            Some(path) => Some(access.physical(path)?).filter(|p| !p.is_empty()),
+            None => None,
+        };
         let limit = query.limit.min(200);
         let offset = query.offset;
         let q_text = query.q.clone();
@@ -901,7 +909,22 @@ impl SearchIndex for SearchIndexer {
                 next_param += 1;
             }
 
-            if let Some(ref path_scope) = query.path {
+            // Only what this user may see, counted and paged as such.
+            let (condition, values) = access.sql_condition("fi.path");
+            let mut numbered = String::new();
+            for (index, part) in condition.split('?').enumerate() {
+                if index > 0 {
+                    numbered.push_str(&format!("?{next_param}"));
+                    next_param += 1;
+                }
+                numbered.push_str(part);
+            }
+            conditions.push(numbered);
+            for value in values {
+                param_values.push(Box::new(value));
+            }
+
+            if let Some(ref path_scope) = path_prefix {
                 conditions.push(format!("fi.path LIKE ?{next_param} ESCAPE '\\'"));
                 param_values.push(Box::new(format!("{}/%", escape_like(path_scope))));
                 next_param += 1;

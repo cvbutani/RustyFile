@@ -18,16 +18,19 @@ use tokio::sync::mpsc;
 
 use crate::api::download::content_disposition;
 use crate::api::middleware::auth::{require_auth, require_fresh_principal, Principal};
-use crate::db::user_repo;
 use crate::error::AppError;
-use crate::services::archive::{self, dedupe_entry_name, ArchiveFormat, ZipSource};
+use crate::services::access::{self, Caller};
+use crate::services::activity::{self, Action};
+use crate::services::archive::{self, dedupe_entry_name, ArchiveFormat, ExtractLimits, ZipSource};
 use crate::services::change_log::{self, ChangeKind};
-use crate::services::file_ops;
 use crate::state::AppState;
 
 /// Upper bound on the number of *selected* paths in one download request
 /// (each may still be a directory that expands to many files).
 const MAX_DOWNLOAD_SELECTION: usize = 10_000;
+
+/// Selected items of one download that get their own activity row.
+const MAX_LOGGED_SELECTION: usize = 100;
 
 /// Chunk size for bridging the blocking zip writer to the response body.
 const ZIP_STREAM_CHUNK_BYTES: usize = 64 * 1024;
@@ -119,6 +122,7 @@ impl Write for ChannelWriter {
 /// handlers, and by public share downloads of directories.
 pub(crate) async fn stream_zip_response(
     state: &AppState,
+    caller: &Caller,
     user_paths: Vec<String>,
 ) -> Result<Response<Body>, AppError> {
     if user_paths.is_empty() {
@@ -135,29 +139,49 @@ pub(crate) async fn stream_zip_response(
     let mut next_suffix: std::collections::HashMap<(String, String), u32> =
         std::collections::HashMap::new();
 
+    let mut selected = Vec::new();
     for user_path in &user_paths {
-        // Every path goes through the same jail as all other file access.
-        let resolved = file_ops::safe_resolve(&state.canonical_root, user_path)?;
+        // Every path goes through the same check as all other file access.
+        let access::Resolved {
+            path: resolved,
+            rel,
+        } = caller.scope.resolve(&state.canonical_root, user_path)?;
 
         if tokio::fs::symlink_metadata(&resolved).await.is_err() {
             return Err(AppError::NotFound(format!("Not found: {user_path}")));
         }
 
-        let base_name = resolved
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "root".into());
+        // The user's own folder has no name they know it by.
+        let own_root = rel == caller.scope.home();
+        let base_name = if rel == access::SHARED_DIR {
+            caller.scope.shared_name().to_string()
+        } else {
+            resolved
+                .file_name()
+                .filter(|_| !own_root)
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "root".into())
+        };
+        let entry_name = dedupe_entry_name(&base_name, &mut used_names, &mut next_suffix);
+        // Their root shows the shared folder, so the download holds it too.
+        let shared = state.canonical_root.join(access::SHARED_DIR);
+        let shared_entry = (own_root && shared.is_dir()).then(|| ZipSource {
+            abs_path: shared,
+            entry_name: format!("{entry_name}/{}", caller.scope.shared_name()),
+        });
 
+        selected.push(rel);
         sources.push(ZipSource {
             abs_path: resolved,
-            entry_name: dedupe_entry_name(&base_name, &mut used_names, &mut next_suffix),
+            entry_name,
         });
+        sources.extend(shared_entry);
     }
 
-    let zip_name = if sources.len() == 1 {
+    let zip_name = if selected.len() == 1 {
         format!("{}.zip", sources[0].entry_name)
     } else {
-        format!("rustyfile-{}-items.zip", sources.len())
+        format!("rustyfile-{}-items.zip", selected.len())
     };
 
     let permit = state
@@ -166,6 +190,10 @@ pub(crate) async fn stream_zip_response(
         .acquire_owned()
         .await
         .map_err(|_| AppError::Internal("Archive service unavailable".into()))?;
+
+    for rel in selected.iter().take(MAX_LOGGED_SELECTION) {
+        activity::record(&state.db, caller, Action::Download, Some(rel), None).await;
+    }
 
     let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(ZIP_STREAM_CHANNEL_DEPTH);
 
@@ -215,7 +243,7 @@ pub(crate) async fn stream_zip_response(
 )]
 pub(crate) async fn download_post(
     State(state): State<AppState>,
-    Extension(_user): Extension<user_repo::User>,
+    Extension(caller): Extension<Caller>,
     Extension(principal): Extension<Principal>,
     request: Request<Body>,
 ) -> Result<Response<Body>, AppError> {
@@ -240,7 +268,7 @@ pub(crate) async fn download_post(
     };
 
     require_fresh_principal(&state, &principal).await?;
-    stream_zip_response(&state, paths).await
+    stream_zip_response(&state, &caller, paths).await
 }
 
 /// `GET /api/archive/download?path=<dir>` — single-item variant, handy for
@@ -260,9 +288,9 @@ pub(crate) async fn download_post(
 pub(crate) async fn download_get(
     State(state): State<AppState>,
     Query(query): Query<DownloadQuery>,
-    Extension(_user): Extension<user_repo::User>,
+    Extension(caller): Extension<Caller>,
 ) -> Result<Response<Body>, AppError> {
-    stream_zip_response(&state, vec![query.path]).await
+    stream_zip_response(&state, &caller, vec![query.path]).await
 }
 
 /// `POST /api/archive/extract` — extracts a `.zip` / `.tar.gz` / `.tgz`
@@ -284,12 +312,15 @@ pub(crate) async fn download_get(
 )]
 pub(crate) async fn extract(
     State(state): State<AppState>,
-    Extension(_user): Extension<user_repo::User>,
+    Extension(caller): Extension<Caller>,
     Extension(principal): Extension<Principal>,
     Json(body): Json<ExtractBody>,
 ) -> Result<Json<ExtractResponse>, AppError> {
     require_fresh_principal(&state, &principal).await?;
-    let archive_path = file_ops::safe_resolve(&state.canonical_root, &body.path)?;
+    let access::Resolved {
+        path: archive_path,
+        rel: archive_rel,
+    } = caller.scope.resolve(&state.canonical_root, &body.path)?;
 
     let metadata = tokio::fs::metadata(&archive_path)
         .await
@@ -319,14 +350,29 @@ pub(crate) async fn extract(
         }
     };
 
-    let dest = file_ops::safe_resolve(&state.canonical_root, &dest_rel)?;
-    let dest_rel =
-        file_ops::relative_path_string(dest.strip_prefix(&*state.canonical_root).unwrap_or(&dest));
+    let resolved = caller.scope.resolve(&state.canonical_root, &dest_rel)?;
+    let dest = resolved.path;
+    let shown = caller.scope.virtual_path(&resolved.rel).unwrap_or_default();
+    // An archive named like the shared folder must not publish into it by
+    // default.
+    if body.dest.is_none() && resolved.rel == access::SHARED_DIR {
+        return Err(AppError::Conflict(
+            "Choose a destination: this archive has the shared folder's name".into(),
+        ));
+    }
+    let limits = ExtractLimits {
+        hidden_name: (resolved.rel == caller.scope.home())
+            .then(|| caller.scope.shared_name().to_string()),
+        max_total: caller
+            .quota_left(&state.canonical_root, &resolved.rel)
+            .await?,
+    };
+    let dest_rel = resolved.rel;
 
     if let Ok(meta) = tokio::fs::metadata(&dest).await {
         if !meta.is_dir() {
             return Err(AppError::Conflict(format!(
-                "Destination '{dest_rel}' exists and is not a directory"
+                "Destination '{shown}' exists and is not a directory"
             )));
         }
     }
@@ -343,7 +389,7 @@ pub(crate) async fn extract(
         let blocked = state.blocked_extensions.clone();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            archive::extract_archive(format, &archive_path, &dest, &blocked)
+            archive::extract_archive(format, &archive_path, &dest, &blocked, &limits)
         })
         .await
         .map_err(|e| AppError::Internal(format!("extract task panicked: {e}")))??
@@ -359,6 +405,15 @@ pub(crate) async fn extract(
     let indexer = state.search_indexer.clone();
     change_log::record_best_effort(&state.db, &dest_rel, ChangeKind::Modified, None).await;
 
+    activity::record(
+        &state.db,
+        &caller,
+        Action::Extract,
+        Some(&archive_rel),
+        Some(&dest_rel),
+    )
+    .await;
+
     let idx_path = dest_rel.clone();
     tokio::spawn(async move {
         use crate::services::SearchIndex;
@@ -366,8 +421,8 @@ pub(crate) async fn extract(
     });
 
     Ok(Json(ExtractResponse {
-        message: format!("Extracted {} entries to {dest_rel}", report.entries),
-        dest: dest_rel,
+        message: format!("Extracted {} entries to {shown}", report.entries),
+        dest: shown,
         entries: report.entries,
     }))
 }

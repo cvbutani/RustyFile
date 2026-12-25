@@ -1,3 +1,4 @@
+pub mod activity;
 pub mod archive;
 pub mod auth;
 pub mod changes;
@@ -19,6 +20,7 @@ pub mod thumbs;
 pub mod tokens;
 pub mod trash;
 pub mod tus;
+pub mod users;
 pub mod versions;
 
 use std::net::{IpAddr, SocketAddr};
@@ -138,6 +140,8 @@ pub fn build_router(state: AppState) -> Router {
         )
         .nest("/fs", files::routes(state.clone()))
         .nest("/tokens", tokens::routes(state.clone()))
+        .nest("/users", users::routes(state.clone()))
+        .nest("/activity", activity::routes(state.clone()))
         .nest("/changes", changes::routes(state.clone()))
         .nest("/versions", versions::routes(state.clone()))
         .nest("/media", media::routes(state.clone()))

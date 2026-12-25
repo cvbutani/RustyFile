@@ -41,6 +41,44 @@ pub(crate) struct RecentQuery {
     limit: Option<u32>,
 }
 
+/// Favorites on `from`, or below it, whose file is there now.
+pub(crate) async fn live_favorites(
+    pool: &deadpool_sqlite::Pool,
+    canonical_root: &std::path::Path,
+    from: &str,
+) -> Result<Vec<String>, AppError> {
+    let paths = db::interact(pool, |conn| {
+        let mut stmt = conn.prepare("SELECT path FROM favorites")?;
+        let paths = stmt
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(paths)
+    })
+    .await?;
+    Ok(file_ops::live_under(canonical_root, paths, from).await)
+}
+
+/// Carries `paths`, taken from [`live_favorites`], over to `to` after a rename.
+pub(crate) async fn move_favorites(
+    pool: &deadpool_sqlite::Pool,
+    paths: Vec<String>,
+    from: &str,
+    to: &str,
+) -> Result<(), AppError> {
+    let moves = file_ops::rekeyed(paths, from, to);
+    db::interact(pool, move |conn| {
+        let tx = conn.transaction()?;
+        for (old, new) in &moves {
+            tx.execute(
+                "UPDATE OR REPLACE favorites SET path = ?2 WHERE path = ?1",
+                params![old, new],
+            )?;
+        }
+        tx.commit()
+    })
+    .await
+}
+
 #[utoipa::path(
     get,
     path = "/api/favorites",

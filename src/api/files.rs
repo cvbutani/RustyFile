@@ -644,6 +644,12 @@ pub(crate) async fn rename_item(
             "Cannot rename the root directory".into(),
         ));
     }
+    let to = file_ops::case_only_target(&from, to, &body.destination);
+    if to != from && to.starts_with(&from) {
+        return Err(AppError::BadRequest(
+            "Cannot move a folder into itself".into(),
+        ));
+    }
     if let Some(name) = to.file_name().and_then(|n| n.to_str()) {
         file_ops::check_blocked_extension(name, &state.blocked_extensions)?;
     }
@@ -659,7 +665,37 @@ pub(crate) async fn rename_item(
         .map_err(|_| AppError::NotFound("Path not found".into()))?;
     check_preconditions(&headers, Some(&metadata))?;
 
+    // Which metadata belongs to live files can only be told before the rename.
+    let root = &state.canonical_root;
+    let favorites = crate::api::favorites::live_favorites(&state.db, root, &old_rel)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!(from = %old_rel, "Failed to read favorites: {e}");
+            Vec::new()
+        });
+    let versioned = crate::services::versions::live_version_paths(&state.db, root, &old_rel)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!(from = %old_rel, "Failed to read versioned paths: {e}");
+            Vec::new()
+        });
+
     file_ops::rename(&from, &to, body.overwrite).await?;
+
+    // The rename has happened, so a metadata failure is logged, not returned.
+    if old_rel != new_rel {
+        if let Err(e) =
+            crate::api::favorites::move_favorites(&state.db, favorites, &old_rel, &new_rel).await
+        {
+            tracing::warn!(from = %old_rel, to = %new_rel, "Failed to move favorites: {e}");
+        }
+        if let Err(e) =
+            crate::services::versions::move_path_versions(&state.db, versioned, &old_rel, &new_rel)
+                .await
+        {
+            tracing::warn!(from = %old_rel, to = %new_rel, "Failed to move versions: {e}");
+        }
+    }
 
     if let Some(parent) = from.parent() {
         let key = parent.to_string_lossy().into_owned();

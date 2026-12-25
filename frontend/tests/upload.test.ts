@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import './webLocks.ts'
 import tus from 'tus-js-client'
 import { withSessionLock } from '../src/lib/session.ts'
 import { isNameConflict, progressPercent, startOrResume, uploadOptions } from '../src/lib/upload.ts'

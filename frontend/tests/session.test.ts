@@ -1,5 +1,6 @@
 import test, { mock } from 'node:test'
 import assert from 'node:assert/strict'
+import './webLocks.ts'
 import { api } from '../src/api/client.ts'
 import { markRefreshed, startKeepAlive } from '../src/lib/session.ts'
 

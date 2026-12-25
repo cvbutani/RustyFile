@@ -14,6 +14,8 @@ interface ModalProps {
 export default function Modal({ title, onDismiss, children }: ModalProps) {
   const ref = useRef<HTMLDialogElement>(null)
   const titleId = useId()
+  // A text drag that ends on the backdrop also clicks it, and must not dismiss.
+  const pressedBackdrop = useRef(false)
 
   useLayoutEffect(() => {
     const dialog = ref.current
@@ -42,8 +44,11 @@ export default function Modal({ title, onDismiss, children }: ModalProps) {
         const dialog = ref.current
         if (dialog?.isConnected && !dialog.open) dialog.showModal()
       }}
+      onPointerDown={(e) => {
+        pressedBackdrop.current = e.target === e.currentTarget
+      }}
       onClick={(e) => {
-        if (e.target === e.currentTarget) onDismiss()
+        if (pressedBackdrop.current && e.target === e.currentTarget) onDismiss()
       }}
       className="m-auto w-[calc(100vw-2rem)] max-w-md max-h-[calc(100dvh-2rem)] p-0 rounded-[14px] border border-rule-strong bg-surface text-ink shadow-lg backdrop:bg-black/50"
     >

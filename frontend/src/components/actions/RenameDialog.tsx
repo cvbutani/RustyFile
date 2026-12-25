@@ -37,7 +37,8 @@ export default function RenameDialog({ entries, ctx, onClose }: ActionDialogProp
       else setError(taken ? `“${name}” already exists` : message)
       return
     }
-    ctx.clearSelection()
+    // After a change of folder, the selection belongs to the new one.
+    if (mounted.current) ctx.clearSelection()
     void ctx.refresh()
     if (mounted.current) onClose()
   }

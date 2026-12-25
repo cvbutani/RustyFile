@@ -27,6 +27,8 @@ interface Conflict {
 
 const count = (n: number) => `${n} ${n === 1 ? 'item' : 'items'}`
 
+const clash = (entry: FileEntry) => ({ entry, reason: 'the name is already taken there' })
+
 const describe = (failed: MoveResult['failed']) =>
   `Could not move ${count(failed.length)}: ${failed.map((f) => `${f.entry.name} (${f.reason})`).join('; ')}`
 
@@ -38,6 +40,17 @@ export default function MoveDialog({ entries, ctx, onClose }: ActionDialogProps)
   const [conflict, setConflict] = useState<Conflict | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const mounted = useMounted()
+  // The question on screen, until it is answered.
+  const unanswered = useRef<Conflict | null>(null)
+
+  // A change of folder closes the dialog without an answer: say what was not moved.
+  useEffect(
+    () => () => {
+      const open = unanswered.current
+      if (open) ctx.reportError(describe([...open.failed, ...open.replaceable.map(clash)]))
+    },
+    [ctx],
+  )
 
   useEffect(() => {
     const controller = new AbortController()
@@ -71,7 +84,8 @@ export default function MoveDialog({ entries, ctx, onClose }: ActionDialogProps)
   }
 
   const settle = () => {
-    ctx.clearSelection()
+    // After a change of folder, the selection belongs to the new one.
+    if (mounted.current) ctx.clearSelection()
     void ctx.refresh()
   }
 
@@ -82,21 +96,22 @@ export default function MoveDialog({ entries, ctx, onClose }: ActionDialogProps)
     const failed = [...result.failed]
     for (const entry of result.conflicts) {
       if (await canReplace(entry, joinPath(folder, entry.name))) replaceable.push(entry)
-      else failed.push({ entry, reason: 'the name is already taken there' })
+      else failed.push(clash(entry))
     }
     settle()
     if (replaceable.length === 0) return finish(result.moved.length, failed)
     if (!mounted.current) {
-      const skipped = replaceable.map((entry) => ({ entry, reason: 'the name is already taken there' }))
-      return finish(result.moved.length, [...failed, ...skipped])
+      return finish(result.moved.length, [...failed, ...replaceable.map(clash)])
     }
     // Reported now too, so that nothing is lost if the view changes during the question.
     if (failed.length > 0) ctx.reportError(describe(failed))
     setBusy(false)
-    setConflict({ replaceable, failed, moved: result.moved.length })
+    unanswered.current = { replaceable, failed, moved: result.moved.length }
+    setConflict(unanswered.current)
   }
 
   const replace = async ({ replaceable, failed, moved }: Conflict) => {
+    unanswered.current = null
     setBusy(true)
     const result = await moveEntries(replaceable, folder, renamePath, true)
     settle()
@@ -105,6 +120,7 @@ export default function MoveDialog({ entries, ctx, onClose }: ActionDialogProps)
 
   const dismiss = () => {
     if (busy) return
+    unanswered.current = null
     if (conflict) finish(conflict.moved, conflict.failed)
     else onClose()
   }

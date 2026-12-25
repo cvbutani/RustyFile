@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 import { NavArrowLeft, NavArrowRight } from 'iconoir-react'
-import { api } from '../api/client'
+import { api, ApiClientError } from '../api/client'
 import { encodeFsPath, extractFsPath } from '../lib/paths'
 import { languageLabel } from '../lib/editorLanguage'
 import Breadcrumbs from '../components/Breadcrumbs'
@@ -25,6 +25,10 @@ export default function EditorPage() {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [etag, setEtag] = useState<string | null>(null)
+  // The file changed on the server since it was loaded.
+  const [conflict, setConflict] = useState(false)
+  const [reloadCount, setReloadCount] = useState(0)
   const [cursorPos, setCursorPos] = useState({ line: 1, col: 1 })
 
   const modified = content !== originalContent
@@ -40,18 +44,20 @@ export default function EditorPage() {
     return () => window.removeEventListener('beforeunload', handler)
   }, [modified])
 
-  // Load file content on mount
+  // Load file content on mount and on reload
   useEffect(() => {
     let cancelled = false
     const load = async () => {
       setLoading(true)
       setError(null)
+      setConflict(false)
       try {
-        const info = await api.get<FileInfo>(`/api/fs/${encodeFsPath(filePath)}?content=true`)
+        const info = await api.get<FileInfo & { etag?: string }>(`/api/fs/${encodeFsPath(filePath)}?content=true`)
         if (!cancelled) {
           const text = info.content ?? ''
           setOriginalContent(text)
           setContent(text)
+          setEtag(info.etag ?? null)
         }
       } catch (err) {
         if (!cancelled) {
@@ -63,21 +69,26 @@ export default function EditorPage() {
     }
     load()
     return () => { cancelled = true }
-  }, [filePath])
+  }, [filePath, reloadCount])
 
   // Save handler
-  const handleSave = useCallback(async () => {
+  const save = useCallback(async (ifMatch: string | null) => {
     if (saving) return
     setSaving(true)
+    setError(null)
     try {
-      await api.put(`/api/fs/${encodeFsPath(filePath)}`, content, true)
+      setEtag(await api.saveText(`/api/fs/${encodeFsPath(filePath)}`, content, ifMatch))
       setOriginalContent(content)
+      setConflict(false)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save file')
+      if (err instanceof ApiClientError && err.status === 412) setConflict(true)
+      else setError(err instanceof Error ? err.message : 'Failed to save file')
     } finally {
       setSaving(false)
     }
   }, [filePath, content, saving])
+
+  const handleSave = useCallback(() => save(etag), [save, etag])
 
   // Close handler - navigate to parent directory
   const handleClose = useCallback(() => {
@@ -155,6 +166,20 @@ export default function EditorPage() {
           </button>
         </div>
       </header>
+
+      {conflict && (
+        <div role="alert" className="border-b border-rule bg-surface flex flex-wrap items-center gap-2 px-3 md:px-6 py-2 shrink-0">
+          <p className="text-[13px] text-danger mr-auto">
+            This file changed on the server. Your edits are not saved.
+          </p>
+          <button onClick={() => setReloadCount((n) => n + 1)} disabled={saving} className={textButton}>
+            Reload and discard my edits
+          </button>
+          <button onClick={() => save(null)} disabled={saving} className={secondaryButton}>
+            Overwrite
+          </button>
+        </div>
+      )}
 
       {/* Editor area */}
       <div className="flex-1 flex flex-col overflow-hidden">

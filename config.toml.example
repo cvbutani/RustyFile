@@ -21,7 +21,9 @@ log_format = "pretty"    # "pretty" or "json"
 jwt_expiry_hours = 2
 min_password_length = 10
 # Default lifetime in days for newly created API tokens (0 = never expires).
-api_token_expiry_days = 0
+api_token_expiry_days = 365
+# Longest a web session may be kept alive by refreshing, in hours (0 = no limit).
+session_max_age_hours = 720
 
 # Days to keep the delta-sync change journal (0 = keep forever).
 changes_retention_days = 30
@@ -41,5 +43,7 @@ setup_timeout_minutes = 5
 # cors_origins = "https://example.com,https://app.example.com"
 
 # Trusted proxy IPs for X-Forwarded-For (comma-separated).
-# Empty = trust all (development default). Set to reverse proxy IPs in production.
+# Default: 127.0.0.1. Empty = trust none. Set this to your reverse proxy's IP;
+# if it runs in another container that is not 127.0.0.1, and without this all
+# clients share one rate-limit bucket.
 # trusted_proxies = "127.0.0.1,10.0.0.1"

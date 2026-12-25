@@ -3,6 +3,7 @@ use argon2::password_hash::SaltString;
 use argon2::{Argon2, PasswordHasher};
 use deadpool_sqlite::Pool;
 use rusqlite::OptionalExtension;
+use rusqlite::TransactionBehavior;
 use serde::Serialize;
 
 use crate::db;
@@ -217,7 +218,7 @@ pub(crate) async fn update_password_and_revoke(
     let expected = expected_password_hash.to_string();
     let new_hash = new_password_hash.to_string();
     db::interact(pool, move |conn| {
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current: String = tx.query_row(
             "SELECT password_hash FROM users WHERE id = ?1",
             rusqlite::params![user_id],
@@ -254,7 +255,7 @@ pub(crate) async fn complete_2fa_enable(
 ) -> Result<(), AppError> {
     let now = chrono::Utc::now().timestamp();
     db::interact(pool, move |conn| {
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             "UPDATE user_2fa SET enabled = 1, updated_at = ?1 WHERE user_id = ?2",
             rusqlite::params![now, user_id],
@@ -277,6 +278,11 @@ pub(crate) async fn complete_2fa_enable(
             "UPDATE sessions SET revoked_at = ?1 WHERE user_id = ?2 AND revoked_at IS NULL",
             rusqlite::params![now, user_id],
         )?;
+        // Tokens minted before the second factor existed must not outlive it.
+        tx.execute(
+            "DELETE FROM api_tokens WHERE user_id = ?1",
+            rusqlite::params![user_id],
+        )?;
         tx.commit()?;
         Ok(())
     })
@@ -293,7 +299,7 @@ pub(crate) async fn disable_2fa_if_password_matches(
 ) -> Result<bool, AppError> {
     let expected = expected_password_hash.to_string();
     db::interact(pool, move |conn| {
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current: String = tx.query_row(
             "SELECT password_hash FROM users WHERE id = ?1",
             rusqlite::params![user_id],

@@ -287,16 +287,21 @@ pub async fn get_or_create_media_secret(pool: &Pool) -> Result<Vec<u8>, AppError
     get_or_create_secret(pool, "media_secret").await
 }
 
-/// Replaces a signing secret in persistent storage and returns the new value.
-pub async fn rotate_secret(pool: &Pool, key: &'static str) -> Result<Vec<u8>, AppError> {
+/// A fresh random signing secret.
+pub fn generate_secret() -> Vec<u8> {
+    let mut secret = vec![0u8; 64];
+    rand::rngs::OsRng.fill_bytes(&mut secret);
+    secret
+}
+
+/// Replaces a signing secret in persistent storage.
+pub async fn store_secret(pool: &Pool, key: &'static str, secret: Vec<u8>) -> Result<(), AppError> {
     interact(pool, move |conn| {
-        let mut candidate = vec![0u8; 64];
-        rand::rngs::OsRng.fill_bytes(&mut candidate);
         conn.execute(
             "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
-            params![key, &candidate],
+            params![key, &secret],
         )?;
-        Ok(candidate)
+        Ok(())
     })
     .await
 }

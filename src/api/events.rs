@@ -1,7 +1,9 @@
 //! Server-Sent Events endpoint streaming live filesystem change events.
 
+use crate::error::AppError;
 use std::convert::Infallible;
 use std::time::Duration;
+use tokio::sync::Semaphore;
 
 use axum::extract::{Extension, State};
 use axum::middleware;
@@ -18,6 +20,9 @@ use crate::state::AppState;
 /// Keep-alive comment interval; keeps proxies and browsers from timing out
 /// the stream during quiet periods.
 const KEEP_ALIVE_SECS: u64 = 15;
+
+/// Concurrent event streams: far above what one owner's devices need.
+static STREAM_PERMITS: Semaphore = Semaphore::const_new(64);
 
 /// `GET /api/events` — long-lived SSE stream of filesystem change events.
 ///
@@ -39,14 +44,17 @@ pub(crate) async fn stream_events(
     State(state): State<AppState>,
     Extension(_user): Extension<user_repo::User>,
     Extension(principal): Extension<Principal>,
-) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, AppError> {
+    let permit = STREAM_PERMITS
+        .try_acquire()
+        .map_err(|_| AppError::TooManyRequests("Too many open event streams".into()))?;
     let rx = state.fs_events.subscribe();
     let mut check = tokio::time::interval(Duration::from_secs(KEEP_ALIVE_SECS));
     check.tick().await;
 
     let stream = futures_util::stream::unfold(
-        (rx, state, principal, check),
-        |(mut rx, state, principal, mut check)| async move {
+        (rx, state, principal, check, permit),
+        |(mut rx, state, principal, mut check, permit)| async move {
             loop {
                 tokio::select! {
                     _ = check.tick() => {
@@ -56,7 +64,7 @@ pub(crate) async fn stream_events(
                     }
                     msg = rx.recv() => match msg {
                         Ok(fs_event) => match Event::default().json_data(&fs_event) {
-                            Ok(event) => return Some((Ok(event), (rx, state, principal, check))),
+                            Ok(event) => return Some((Ok(event), (rx, state, principal, check, permit))),
                             Err(e) => {
                                 tracing::error!("Failed to serialize fs event: {e}");
                                 continue;
@@ -75,7 +83,10 @@ pub(crate) async fn stream_events(
         },
     );
 
-    Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(KEEP_ALIVE_SECS)))
+    Ok(
+        Sse::new(stream)
+            .keep_alive(KeepAlive::new().interval(Duration::from_secs(KEEP_ALIVE_SECS))),
+    )
 }
 
 pub fn routes(state: AppState) -> Router<AppState> {

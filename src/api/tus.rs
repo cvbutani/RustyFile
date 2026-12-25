@@ -362,6 +362,8 @@ pub(crate) async fn append_chunk(
         .await
         .map_err(|e| match e {
             AppError::Database(rusqlite::Error::QueryReturnedNoRows) => {
+                // Unknown ids must not leave a lock entry behind.
+                UPLOAD_LOCKS.remove(&upload_id);
                 AppError::UploadNotFound(upload_id.clone())
             }
             other => other,
@@ -738,6 +740,7 @@ async fn cleanup_expired(db: &deadpool_sqlite::Pool, cache_dir: &str) -> Result<
     for id in &expired_ids {
         let tmp = temp_path(cache_dir, id);
         let _ = tokio::fs::remove_file(&tmp).await;
+        UPLOAD_LOCKS.remove(id.as_str());
     }
 
     crate::db::interact(db, move |conn| {

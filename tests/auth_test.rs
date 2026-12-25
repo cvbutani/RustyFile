@@ -151,7 +151,7 @@ async fn password_change_revokes_sessions_and_api_tokens() {
         .client
         .post(app.url("/api/tokens"))
         .bearer_auth(&jwt)
-        .json(&serde_json::json!({ "name": "phone" }))
+        .json(&serde_json::json!({ "name": "phone", "password": "supersecure1" }))
         .send()
         .await
         .unwrap()

@@ -8,6 +8,11 @@ services:
       - rustyfile_data:/config
     environment:
       - RUSTYFILE_LOG_LEVEL=info
+      # Behind a reverse proxy, set its IP so rate limits apply per client. Without
+      # it, a proxy in another container makes all clients share one bucket.
+      # - RUSTYFILE_TRUSTED_PROXIES=172.18.0.2
+      # Plain HTTP: if a proxy on this host terminates TLS, publish the port as
+      # "127.0.0.1:3060:3060" instead.
     restart: unless-stopped
 
 volumes:

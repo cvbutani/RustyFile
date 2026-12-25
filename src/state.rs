@@ -23,6 +23,8 @@ use crate::services::watcher::FsEvent;
 pub struct HlsSource {
     pub path: PathBuf,
     pub rel_path: String,
+    /// Number of segments in the playlist.
+    pub segment_count: u32,
 }
 
 pub type HlsSources = moka::future::Cache<String, HlsSource>;
@@ -112,17 +114,21 @@ impl AppState {
     }
 }
 
-/// Rotates the media URL signing key in persistent storage and in memory,
-/// invalidating every previously minted signed media URL.
+/// Rotates the media URL signing key, invalidating every previously minted
+/// signed media URL. The in-memory key is replaced first, so revocation takes
+/// effect even when persisting fails; that error is returned because a restart
+/// would otherwise bring the old key back.
 pub async fn rotate_media_secret(state: &AppState) -> Result<(), crate::error::AppError> {
-    let secret = crate::db::rotate_secret(&state.db, "media_secret").await?;
-    let mut guard = state
-        .media_secret
-        .write()
-        .unwrap_or_else(|e| e.into_inner());
-    *guard = Arc::from(secret.into_boxed_slice());
+    let secret = crate::db::generate_secret();
+    {
+        let mut guard = state
+            .media_secret
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard = Arc::from(secret.clone().into_boxed_slice());
+    }
     state.media_secret_epoch.fetch_add(1, Ordering::Release);
-    Ok(())
+    crate::db::store_secret(&state.db, "media_secret", secret).await
 }
 
 pub struct SetupGuard {

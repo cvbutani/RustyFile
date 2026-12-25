@@ -5,6 +5,7 @@ import { encodeFsPath, extractFsPath } from '../lib/paths'
 import Breadcrumbs from '../components/Breadcrumbs'
 import { iconButton, secondaryButton } from '../lib/ui'
 import VideoControls from '../components/VideoControls'
+import { usePlayback } from '../hooks/usePlayback'
 
 export default function PlayerPage() {
   const location = useLocation()
@@ -28,9 +29,7 @@ export default function PlayerPage() {
   // Detect touch device for persistent controls
   const isTouchDevice = 'ontouchstart' in window
 
-  // Direct URL — backend checks rustyfile_token cookie for auth,
-  // enabling HTTP Range requests for proper seeking/streaming.
-  const videoUrl = `/api/fs/download/${encodeFsPath(filePath)}?inline=true`
+  const restorePosition = usePlayback(videoRef, filePath)
 
   const togglePlay = useCallback(() => {
     const video = videoRef.current
@@ -128,15 +127,22 @@ export default function PlayerPage() {
         >
           <video
             ref={videoRef}
-            src={videoUrl}
             className="w-full h-full object-contain bg-black"
             onClick={(e) => { if (!isTouchDevice) { e.stopPropagation(); togglePlay() } }}
             onTimeUpdate={() =>
               setCurrentTime(videoRef.current?.currentTime ?? 0)
             }
-            onLoadedMetadata={() =>
-              setDuration(videoRef.current?.duration ?? 0)
-            }
+            onLoadedMetadata={restorePosition}
+            onDurationChange={() => {
+              const length = videoRef.current?.duration ?? 0
+              setDuration(Number.isFinite(length) ? length : 0)
+            }}
+            onEmptied={() => {
+              // A new source: the element reports no `pause` or `timeupdate` for it.
+              setPlaying(false)
+              setCurrentTime(0)
+              setDuration(0)
+            }}
             onPlay={() => setPlaying(true)}
             onPause={() => setPlaying(false)}
           />

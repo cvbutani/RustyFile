@@ -53,7 +53,7 @@ export function appendPage(prev: DirListing, next: DirListing): DirListing {
   return { ...next, items: [...prev.items, ...next.items.filter((e) => !seen.has(e.path))] }
 }
 
-/** The formats the server's thumbnailer can decode. */
+/** The image formats the server's thumbnailer can decode; it also takes any video. */
 const THUMBNAIL_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp'])
 
 /**
@@ -61,6 +61,7 @@ const THUMBNAIL_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp'])
  * immutable, so the modification time is part of the address.
  */
 export function thumbnailUrl(entry: FileEntry, size: 128 | 300): string | null {
-  if (entry.is_dir || !THUMBNAIL_TYPES.has(entry.mime_type ?? '')) return null
+  const mime = entry.mime_type ?? ''
+  if (entry.is_dir || !(THUMBNAIL_TYPES.has(mime) || mime.startsWith('video/'))) return null
   return `/api/thumbs/${encodeFsPath(entry.path)}?size=${size}&v=${encodeURIComponent(entry.modified)}`
 }

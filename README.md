@@ -52,6 +52,9 @@ Most self-hosted file browsers are written in Go or PHP. RustyFile takes a diffe
 - **OpenAPI contract** -- machine-readable spec at `/api/openapi.json`, guarded by a snapshot test
 - **Authentication** -- JWT (HS256) + Argon2id password hashing, HttpOnly cookie and Bearer token support
 - **File watching** -- filesystem changes update the search index, invalidate directory caches, feed SSE events and the change journal
+- **Video thumbnails** -- one frame per video, made on first view (needs `ffmpeg`)
+- **OCR** -- optional text recognition of images and scanned PDFs for content search
+- **Database backups** -- scheduled and on-demand snapshots with a `restore` command
 - **Rate limiting** -- per-IP login throttling (10 attempts / 15 minutes) via token bucket
 - **Caching** -- ETag conditional requests (304 Not Modified), LRU directory listing cache with TTL, immutable thumbnail cache
 - **Security headers** -- CSP, X-Content-Type-Options, X-Frame-Options, restrictive CORS
@@ -223,6 +226,13 @@ CLI flags  >  Environment variables (RUSTYFILE_*)  >  config.toml  >  Defaults
 | `--version-retention-days` | `RUSTYFILE_VERSION_RETENTION_DAYS` | `90` | Days to keep file versions (0 = forever) |
 | `--dav-enabled` | `RUSTYFILE_DAV_ENABLED` | `false` | Serve the root over WebDAV at `/dav` |
 | `--dav-allow-insecure` | `RUSTYFILE_DAV_ALLOW_INSECURE` | `false` | Accept WebDAV over plain HTTP from other machines |
+| `--ocr-enabled` | `RUSTYFILE_OCR_ENABLED` | `false` | Read text in images and scanned PDFs for content search |
+| `--ocr-languages` | `RUSTYFILE_OCR_LANGUAGES` | `eng` | Tesseract language codes, comma-separated |
+| `--ocr-max-file-bytes` | `RUSTYFILE_OCR_MAX_FILE_BYTES` | `20971520` | Largest file OCR reads (20 MB) |
+| `--ocr-max-pages` | `RUSTYFILE_OCR_MAX_PAGES` | `20` | Pages of a scanned PDF that are read |
+| `--ocr-timeout-secs` | `RUSTYFILE_OCR_TIMEOUT_SECS` | `120` | Time limit per file |
+| `--backup-interval-hours` | `RUSTYFILE_BACKUP_INTERVAL_HOURS` | `24` | Hours between database snapshots (0 = no schedule) |
+| `--backup-keep` | `RUSTYFILE_BACKUP_KEEP` | `7` | Snapshots to keep (0 = all) |
 
 See [`config.toml.example`](config.toml.example) for a full example.
 
@@ -232,6 +242,26 @@ See [`config.toml.example`](config.toml.example) for a full example.
 - Whoever can access a file or folder reads and adds its comments. The author edits and deletes their own; an admin can delete any they can see.
 - Both follow rename, move, trash and restore, including a move into `Shared`, where everyone can then read them. Copies start without them.
 - They are keyed by path. A change made directly on disk is followed only when the server sees it as a rename.
+
+### OCR
+
+OCR needs `tesseract` with the data for each configured language, and `pdftoppm` (poppler-utils) for scanned PDFs. The Docker image includes both with English data. Files are read in the background, one at a time.
+
+### Database backups
+
+Snapshots are written to `<data-dir>/backups`, readable only by the service user. They contain password hashes and 2FA secrets. They do not contain your files, trash or versions, and they sit on the same disk as the database: copy them elsewhere to survive a disk failure.
+
+To restore, stop the server, then run `restore` with the same data directory settings:
+
+```bash
+rustyfile restore rustyfile-20260101T030000000Z.db
+# Docker Compose
+docker compose stop rustyfile
+docker compose run --rm rustyfile restore rustyfile-20260101T030000000Z.db
+docker compose start rustyfile
+```
+
+The replaced database is kept in the same directory as `pre-restore-*.db`. Web sessions are signed out. Passwords and API tokens return to their state at the time of the snapshot, so revoke again any token revoked since.
 
 ## API Reference
 
@@ -314,6 +344,8 @@ Conditional writes: send `If-Match: <etag>` to overwrite only the version you la
 | `DELETE` | `/api/shares/{id}` | Revoke a share link |
 | `GET` | `/api/system/stats` | Storage usage (root, trash, versions, thumbnails, DB) and disk space |
 | `GET` | `/api/system/disk` | Total and free bytes of the disk holding the served root |
+| `GET` | `/api/system/backups` | List database snapshots (admin) |
+| `POST` | `/api/system/backups` | Take a database snapshot now (admin) |
 | `GET` | `/api/openapi.json` | OpenAPI document |
 
 Search supports these query parameters: `q` (query), `scope` (names/content/both), `type` (file/dir/image/video/audio/document), `min_size`, `max_size`, `after`, `before`, `path` (scope to directory), `tag` (tag id), `limit` (default 50), `offset`.
@@ -334,7 +366,7 @@ Upload metadata is base64-encoded in the `Upload-Metadata` header with `filename
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/api/thumbs/{path}?size=64\|128\|256\|300\|512` | Image thumbnail (JPEG, cached) |
+| `GET` | `/api/thumbs/{path}?size=64\|128\|256\|300\|512` | Image or video thumbnail (JPEG, cached) |
 
 #### HLS Video Streaming
 
@@ -498,7 +530,7 @@ frontend/                  -- React 19 + TypeScript + Vite + Tailwind CSS SPA
 
 ## Development
 
-**Prerequisites:** Rust 1.91.0 (pinned in `rust-toolchain.toml`), Node 22+ and pnpm for frontend work. Optional: `ffmpeg` for HLS video transcoding.
+**Prerequisites:** Rust 1.91.0 (pinned in `rust-toolchain.toml`), Node 22+ and pnpm for frontend work. Optional: `ffmpeg` for HLS video transcoding and video thumbnails; `tesseract` and `pdftoppm` for OCR.
 
 ```bash
 make dev          # frontend dev server + Rust backend in parallel

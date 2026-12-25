@@ -4,9 +4,21 @@ use figment::Figment;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+#[derive(Debug, Clone, clap::Subcommand)]
+pub enum CliCommand {
+    /// Replace the database with a snapshot. Stop the server first.
+    Restore {
+        /// Path of a snapshot, or its name in <data_dir>/backups
+        snapshot: String,
+    },
+}
+
 #[derive(Debug, Parser)]
 #[command(name = "rustyfile", version, about = "Fast, self-hosted file browser")]
 struct CliArgs {
+    #[command(subcommand)]
+    command: Option<CliCommand>,
+
     /// Host address to bind to
     #[arg(long, env = "RUSTYFILE_HOST")]
     host: Option<String>,
@@ -122,6 +134,34 @@ struct CliArgs {
     /// Accept WebDAV credentials over plain HTTP from other machines
     #[arg(long, env = "RUSTYFILE_DAV_ALLOW_INSECURE")]
     dav_allow_insecure: Option<bool>,
+
+    /// Read text in images and scanned PDFs for content search
+    #[arg(long, env = "RUSTYFILE_OCR_ENABLED")]
+    ocr_enabled: Option<bool>,
+
+    /// Tesseract language codes, comma-separated
+    #[arg(long, env = "RUSTYFILE_OCR_LANGUAGES")]
+    ocr_languages: Option<String>,
+
+    /// Largest file OCR reads, in bytes
+    #[arg(long, env = "RUSTYFILE_OCR_MAX_FILE_BYTES")]
+    ocr_max_file_bytes: Option<u64>,
+
+    /// Pages of a scanned PDF that OCR reads
+    #[arg(long, env = "RUSTYFILE_OCR_MAX_PAGES")]
+    ocr_max_pages: Option<u32>,
+
+    /// Time limit for OCR of one file, in seconds
+    #[arg(long, env = "RUSTYFILE_OCR_TIMEOUT_SECS")]
+    ocr_timeout_secs: Option<u64>,
+
+    /// Hours between database snapshots (0 = no schedule)
+    #[arg(long, env = "RUSTYFILE_BACKUP_INTERVAL_HOURS")]
+    backup_interval_hours: Option<u64>,
+
+    /// Database snapshots to keep (0 = all)
+    #[arg(long, env = "RUSTYFILE_BACKUP_KEEP")]
+    backup_keep: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -228,6 +268,32 @@ pub struct AppConfig {
     /// Accept WebDAV credentials over plain HTTP from other machines.
     #[serde(default)]
     pub dav_allow_insecure: bool,
+
+    /// Read text in images and scanned PDFs (needs `tesseract`; PDFs also
+    /// need `pdftoppm`).
+    #[serde(default)]
+    pub ocr_enabled: bool,
+
+    #[serde(default = "default_ocr_languages")]
+    pub ocr_languages: String,
+
+    #[serde(default = "default_ocr_max_file_bytes")]
+    pub ocr_max_file_bytes: u64,
+
+    #[serde(default = "default_ocr_max_pages")]
+    pub ocr_max_pages: u32,
+
+    /// Time limit for one file.
+    #[serde(default = "default_ocr_timeout_secs")]
+    pub ocr_timeout_secs: u64,
+
+    /// Hours between database snapshots (0 = no schedule).
+    #[serde(default = "default_backup_interval_hours")]
+    pub backup_interval_hours: u64,
+
+    /// Database snapshots to keep (0 = all).
+    #[serde(default = "default_backup_keep")]
+    pub backup_keep: u32,
 }
 
 // ── Default value constants (single source of truth) ──────────────────────────
@@ -256,6 +322,12 @@ const DEFAULT_TRASH_RETENTION_DAYS: u64 = 30;
 const DEFAULT_ACTIVITY_RETENTION_DAYS: u64 = 90;
 const DEFAULT_MAX_VERSIONS_PER_FILE: u32 = 10;
 const DEFAULT_VERSION_RETENTION_DAYS: u64 = 90;
+const DEFAULT_OCR_LANGUAGES: &str = "eng";
+const DEFAULT_OCR_MAX_FILE_BYTES: u64 = 20 * 1024 * 1024;
+const DEFAULT_OCR_MAX_PAGES: u32 = 20;
+const DEFAULT_OCR_TIMEOUT_SECS: u64 = 120;
+const DEFAULT_BACKUP_INTERVAL_HOURS: u64 = 24;
+const DEFAULT_BACKUP_KEEP: u32 = 7;
 
 fn default_host() -> String {
     DEFAULT_HOST.into()
@@ -330,6 +402,25 @@ fn default_version_retention_days() -> u64 {
     DEFAULT_VERSION_RETENTION_DAYS
 }
 
+fn default_ocr_languages() -> String {
+    DEFAULT_OCR_LANGUAGES.into()
+}
+fn default_ocr_max_file_bytes() -> u64 {
+    DEFAULT_OCR_MAX_FILE_BYTES
+}
+fn default_ocr_max_pages() -> u32 {
+    DEFAULT_OCR_MAX_PAGES
+}
+fn default_ocr_timeout_secs() -> u64 {
+    DEFAULT_OCR_TIMEOUT_SECS
+}
+fn default_backup_interval_hours() -> u64 {
+    DEFAULT_BACKUP_INTERVAL_HOURS
+}
+fn default_backup_keep() -> u32 {
+    DEFAULT_BACKUP_KEEP
+}
+
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
@@ -362,6 +453,13 @@ impl Default for AppConfig {
             version_retention_days: DEFAULT_VERSION_RETENTION_DAYS,
             dav_enabled: false,
             dav_allow_insecure: false,
+            ocr_enabled: false,
+            ocr_languages: DEFAULT_OCR_LANGUAGES.into(),
+            ocr_max_file_bytes: DEFAULT_OCR_MAX_FILE_BYTES,
+            ocr_max_pages: DEFAULT_OCR_MAX_PAGES,
+            ocr_timeout_secs: DEFAULT_OCR_TIMEOUT_SECS,
+            backup_interval_hours: DEFAULT_BACKUP_INTERVAL_HOURS,
+            backup_keep: DEFAULT_BACKUP_KEEP,
         }
     }
 }
@@ -382,8 +480,10 @@ fn toml_layer(path: &str) -> Figment {
 
 impl AppConfig {
     /// Precedence: defaults < config.toml < RUSTYFILE_* env < CLI args
-    pub fn load() -> anyhow::Result<Self> {
-        Self::load_from(&CliArgs::parse(), Path::new("config.toml"))
+    pub fn load() -> anyhow::Result<(Self, Option<CliCommand>)> {
+        let cli = CliArgs::parse();
+        let config = Self::load_from(&cli, Path::new("config.toml"))?;
+        Ok((config, cli.command))
     }
 
     fn load_from(cli: &CliArgs, config_file: &Path) -> anyhow::Result<Self> {
@@ -434,6 +534,13 @@ impl AppConfig {
             version_retention_days,
             dav_enabled,
             dav_allow_insecure,
+            ocr_enabled,
+            ocr_languages,
+            ocr_max_file_bytes,
+            ocr_max_pages,
+            ocr_timeout_secs,
+            backup_interval_hours,
+            backup_keep,
         );
 
         let mut config: Self = figment.extract()?;

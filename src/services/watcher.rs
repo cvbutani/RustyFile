@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
-use notify::event::{EventKind, ModifyKind, RenameMode};
+use notify::event::{AccessKind, AccessMode, EventKind, ModifyKind, RenameMode};
 use notify::{RecommendedWatcher, RecursiveMode};
 use notify_debouncer_full::{new_debouncer_opt, DebouncedEvent, RecommendedCache};
 use serde::Serialize;
@@ -167,6 +167,14 @@ pub fn spawn(state: &AppState, shutdown: CancellationToken) {
                         }
                         // The backend dropped events; only a full walk helps.
                         rescan |= event.need_rescan();
+                        // inotify also reports files being opened and read.
+                        // Indexing reads them, so treating that as a change
+                        // would index the same file again without end.
+                        if matches!(event.kind, EventKind::Access(access)
+                            if access != AccessKind::Close(AccessMode::Write))
+                        {
+                            continue;
+                        }
                         let arrived = matches!(
                             event.kind,
                             EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(_))

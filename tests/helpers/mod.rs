@@ -68,6 +68,7 @@ impl TestApp {
             version_retention_days: 90,
             dav_enabled: false,
             dav_allow_insecure: false,
+            ..AppConfig::default()
         };
         adjust(&mut config);
 

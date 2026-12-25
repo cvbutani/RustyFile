@@ -74,7 +74,7 @@ pub(crate) struct DeleteUserQuery {
 }
 
 /// The gate of every route here.
-async fn require_admin(
+pub(crate) async fn require_admin(
     state: &AppState,
     caller: &Caller,
     principal: &Principal,
@@ -82,7 +82,7 @@ async fn require_admin(
     caller.require_admin()?;
     if !principal.is_jwt() {
         return Err(AppError::Forbidden(
-            "User administration needs a web session".into(),
+            "Administration needs a web session".into(),
         ));
     }
     require_fresh_principal(state, principal).await

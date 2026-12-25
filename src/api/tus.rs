@@ -1,4 +1,4 @@
-use std::path::{Path as FsPath, PathBuf};
+use std::path::{Component, Path as FsPath, PathBuf};
 use std::sync::{Arc, LazyLock};
 
 use axum::body::Body;
@@ -510,6 +510,7 @@ pub(crate) async fn append_chunk(
         received_bytes >= total_bytes && matches!(tokio::fs::try_exists(&tmp).await, Ok(false));
 
     let chunk_len = if already_moved {
+        reject_data_after_move(expected_checksum.is_some(), body).await?;
         0
     } else {
         let mut file = tokio::fs::OpenOptions::new()
@@ -620,6 +621,25 @@ pub(crate) async fn append_chunk(
     Ok((StatusCode::NO_CONTENT, resp_headers).into_response())
 }
 
+/// There is no staging file to append to or verify, so refuse rather than drop
+/// what the client sent.
+async fn reject_data_after_move(has_checksum: bool, body: Body) -> Result<(), AppError> {
+    let rejected =
+        || AppError::BadRequest("Upload is already stored; no more data is accepted".into());
+    if has_checksum {
+        return Err(rejected());
+    }
+    let mut stream = body.into_data_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk =
+            chunk.map_err(|e| AppError::BadRequest(format!("Failed to read request body: {e}")))?;
+        if !chunk.is_empty() {
+            return Err(rejected());
+        }
+    }
+    Ok(())
+}
+
 fn resolve_destination(state: &AppState, destination: &str) -> Result<PathBuf, AppError> {
     if destination.is_empty() {
         Ok((*state.canonical_root).clone())
@@ -673,14 +693,16 @@ async fn complete_upload(
     };
 
     let uid = upload_id.to_string();
-    crate::db::interact(&state.db, move |conn| {
+    let updated = crate::db::interact(&state.db, move |conn| {
         conn.execute(
             "UPDATE uploads SET completed = 1 WHERE id = ?1",
             params![uid],
-        )?;
-        Ok(())
+        )
     })
     .await?;
+    if updated == 0 {
+        return Err(AppError::UploadNotFound(upload_id.to_string()));
+    }
     let _ = tokio::fs::remove_file(marker_path(&state.config.cache_dir, upload_id)).await;
     UPLOAD_LOCKS.remove(upload_id);
 
@@ -793,9 +815,10 @@ async fn write_marker(
     target: &FsPath,
 ) -> std::io::Result<()> {
     let staged = tokio::fs::metadata(tmp).await?;
+    // Never record an absolute path: `moved_target` would not accept it.
     let relative = target
         .strip_prefix(&*state.canonical_root)
-        .unwrap_or(target)
+        .map_err(std::io::Error::other)?
         .to_string_lossy();
     let marker = format!("{}\n{relative}", file_identity(&staged)?);
     let path = marker_path(&state.config.cache_dir, upload_id);
@@ -822,9 +845,21 @@ async fn moved_target(state: &AppState, upload_id: &str) -> Option<PathBuf> {
         .ok()?;
     let mut parts = marker.splitn(3, '\n');
     let identity = format!("{}\n{}", parts.next()?, parts.next()?);
-    let target = state.canonical_root.join(parts.next()?);
+    let relative = FsPath::new(parts.next()?);
+    if !relative
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return None;
+    }
+    let target = state.canonical_root.join(relative);
     let metadata = tokio::fs::symlink_metadata(&target).await.ok()?;
-    (metadata.is_file() && file_identity(&metadata).ok()? == identity).then_some(target)
+    if !metadata.is_file() || file_identity(&metadata).ok()? != identity {
+        return None;
+    }
+    // A parent folder may since have become a link out of the root.
+    let target = tokio::fs::canonicalize(&target).await.ok()?;
+    target.starts_with(&*state.canonical_root).then_some(target)
 }
 
 async fn is_completed(state: &AppState, upload_id: &str) -> Result<bool, AppError> {
@@ -995,7 +1030,21 @@ async fn discard_failed_upload(state: &AppState, upload_id: &str, tmp: &std::pat
 pub(crate) async fn cancel_upload(
     State(state): State<AppState>,
     Path(upload_id): Path<String>,
+    axum::Extension(principal): axum::Extension<Principal>,
 ) -> Result<Response, AppError> {
+    // Waits for an in-flight PATCH, so the answer reflects what it did.
+    let lock = upload_lock(&upload_id);
+    let _guard = lock.lock().await;
+
+    // A file that is already stored cannot be cancelled. Record that instead.
+    if !is_completed(&state, &upload_id).await? && moved_target(&state, &upload_id).await.is_some()
+    {
+        complete_upload(&state, &upload_id, &principal).await?;
+        return Err(AppError::Conflict(
+            "Upload is already stored and can no longer be cancelled".into(),
+        ));
+    }
+
     let uid = upload_id.clone();
 
     let rows_affected = crate::db::interact(&state.db, move |conn| {
@@ -1003,11 +1052,11 @@ pub(crate) async fn cancel_upload(
     })
     .await?;
 
+    UPLOAD_LOCKS.remove(&upload_id);
+
     if rows_affected == 0 {
         return Err(AppError::UploadNotFound(upload_id));
     }
-
-    UPLOAD_LOCKS.remove(&upload_id);
 
     let tmp = temp_path(&state.config.cache_dir, &upload_id);
     let _ = tokio::fs::remove_file(&tmp).await;
@@ -1067,19 +1116,44 @@ async fn cleanup_expired(db: &deadpool_sqlite::Pool, cache_dir: &str) -> Result<
     tracing::info!(count = expired_ids.len(), "Cleaning up expired TUS uploads");
 
     for id in &expired_ids {
-        let tmp = temp_path(cache_dir, id);
-        let _ = tokio::fs::remove_file(&tmp).await;
-        let _ = tokio::fs::remove_file(marker_path(cache_dir, id)).await;
+        expire_upload(db, cache_dir, id).await?;
     }
 
-    crate::db::interact(db, move |conn| {
-        for id in &expired_ids {
-            conn.execute("DELETE FROM uploads WHERE id = ?1", params![id])?;
-        }
-        Ok(())
-    })
-    .await?;
+    Ok(())
+}
 
+/// Removes one expired upload, unless its file was stored and only the record of
+/// that is missing: a marker exists and the staging file has been consumed.
+async fn expire_upload(
+    db: &deadpool_sqlite::Pool,
+    cache_dir: &str,
+    upload_id: &str,
+) -> Result<(), AppError> {
+    let lock = upload_lock(upload_id);
+    let _guard = lock.lock().await;
+
+    let tmp = temp_path(cache_dir, upload_id);
+    let marker = marker_path(cache_dir, upload_id);
+    let stored = match tokio::fs::try_exists(&tmp).await {
+        Ok(false) => tokio::fs::read_to_string(&marker).await.ok(),
+        _ => None,
+    };
+
+    let sql = if stored.is_some() {
+        "UPDATE uploads SET completed = 1 WHERE id = ?1 AND completed = 0"
+    } else {
+        "DELETE FROM uploads WHERE id = ?1 AND completed = 0"
+    };
+    let uid = upload_id.to_string();
+    crate::db::interact(db, move |conn| conn.execute(sql, params![uid])).await?;
+
+    if let Some(relative) = stored.as_deref().and_then(|m| m.splitn(3, '\n').nth(2)) {
+        let path = file_ops::relative_path_string(FsPath::new(relative));
+        change_log::record_best_effort(db, &path, ChangeKind::Modified, None).await;
+    }
+    let _ = tokio::fs::remove_file(&tmp).await;
+    let _ = tokio::fs::remove_file(&marker).await;
+    UPLOAD_LOCKS.remove(upload_id);
     Ok(())
 }
 

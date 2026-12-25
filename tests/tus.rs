@@ -763,10 +763,10 @@ async fn tus_retry_does_not_claim_an_unrelated_file_of_the_same_size() {
     }
 }
 
-/// A HEAD that waits for the upload lock while the upload is cancelled must not
+/// A HEAD that waits for the upload lock while the upload row disappears must not
 /// answer offset == length, which clients read as success.
 #[tokio::test]
-async fn tus_head_reports_404_when_the_upload_is_cancelled_under_it() {
+async fn tus_head_reports_404_when_the_upload_disappears_under_it() {
     let app = std::sync::Arc::new(TestApp::spawn().await);
     let token = app.create_admin().await;
     let url = upload_with_blocked_destination(&app, &token).await;
@@ -794,14 +794,7 @@ async fn tus_head_reports_404_when_the_upload_is_cancelled_under_it() {
         tokio::spawn(async move { head_upload(&app, &token, &url).await })
     };
     pause().await;
-    let resp = app
-        .client
-        .delete(app.url(&url))
-        .bearer_auth(&token)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), 204);
+    execute_sql(&app, "DELETE FROM uploads").await;
     end_body.send(()).unwrap();
 
     assert_eq!(head.await.unwrap().status(), 404);
@@ -878,5 +871,174 @@ async fn tus_revoked_credential_at_completion_leaves_the_upload_retryable() {
     let resp = head_upload(&app, &session, &url).await;
     assert_eq!(resp.status(), 200);
     assert_eq!(resp.headers()["upload-offset"], "4");
+    assert_eq!(read(&app, "a.txt"), b"data");
+}
+
+#[tokio::test]
+async fn tus_cancel_waits_for_an_in_flight_patch() {
+    let app = TestApp::spawn().await;
+    let token = app.create_admin().await;
+    let url = location(&post_upload(&app, &token, 4, &[("filename", "a.txt")]).await);
+
+    let (end_body, body_end) = tokio::sync::oneshot::channel::<()>();
+    let body = reqwest::Body::wrap_stream(futures_util::stream::once(async move {
+        let _ = body_end.await;
+        Ok::<_, std::io::Error>(Vec::new())
+    }));
+    let patch = tokio::spawn(
+        app.client
+            .patch(app.url(&url))
+            .bearer_auth(&token)
+            .header("Upload-Offset", "0")
+            .header("Content-Type", "application/offset+octet-stream")
+            .body(body)
+            .send(),
+    );
+    let pause = || tokio::time::sleep(std::time::Duration::from_millis(500));
+    pause().await;
+
+    let delete = tokio::spawn(app.client.delete(app.url(&url)).bearer_auth(&token).send());
+    pause().await;
+    assert!(
+        !delete.is_finished(),
+        "cancel must wait for the upload lock"
+    );
+
+    end_body.send(()).unwrap();
+    assert_eq!(patch.await.unwrap().unwrap().status(), 204);
+    assert_eq!(delete.await.unwrap().unwrap().status(), 204);
+}
+
+#[tokio::test]
+async fn tus_completion_that_updates_no_row_is_not_reported_as_success() {
+    let app = TestApp::spawn().await;
+    let token = app.create_admin().await;
+    let url = location(&post_upload(&app, &token, 4, &[("filename", "a.txt")]).await);
+    execute_sql(
+        &app,
+        "CREATE TRIGGER skip_completion BEFORE UPDATE OF completed ON uploads
+         BEGIN SELECT RAISE(IGNORE); END;",
+    )
+    .await;
+
+    let resp = patch_upload(&app, &token, &url, 0, b"data".to_vec()).await;
+    assert_eq!(resp.status(), 404);
+
+    execute_sql(&app, "DROP TRIGGER skip_completion;").await;
+    let resp = patch_upload(&app, &token, &url, 4, Vec::new()).await;
+    assert_eq!(resp.status(), 204);
+    assert_eq!(read(&app, "a.txt"), b"data");
+}
+
+async fn completed_flag(app: &TestApp) -> Option<bool> {
+    let conn = app.db.get().await.unwrap();
+    conn.interact(|c| {
+        c.query_row("SELECT completed FROM uploads", [], |r| r.get(0))
+            .ok()
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn tus_cancel_of_a_stored_but_unmarked_upload_is_refused() {
+    let app = TestApp::spawn().await;
+    let token = app.create_admin().await;
+    let url = upload_moved_but_not_marked(&app, &token, "replace").await;
+
+    let resp = app
+        .client
+        .delete(app.url(&url))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 409);
+    assert_eq!(read(&app, "a.txt"), b"data");
+    assert_eq!(completed_flag(&app).await, Some(true));
+}
+
+#[tokio::test]
+async fn tus_expiry_completes_a_stored_but_unmarked_upload() {
+    let app = TestApp::spawn().await;
+    let token = app.create_admin().await;
+    upload_moved_but_not_marked(&app, &token, "replace").await;
+    execute_sql(
+        &app,
+        "UPDATE uploads SET expires_at = '2000-01-01T00:00:00+00:00'",
+    )
+    .await;
+
+    // The first tick runs immediately.
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let cache_dir = app.data_dir.path().join("cache");
+    rustyfile::api::tus::spawn_cleanup_task(
+        app.db.clone(),
+        cache_dir.to_string_lossy().to_string(),
+        shutdown.clone(),
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    shutdown.cancel();
+
+    assert_eq!(completed_flag(&app).await, Some(true));
+    assert_eq!(read(&app, "a.txt"), b"data");
+}
+
+/// The marker is only trusted for paths under the root.
+#[tokio::test]
+async fn tus_retry_ignores_a_marker_pointing_outside_the_root() {
+    for absolute in [true, false] {
+        let app = TestApp::spawn().await;
+        let token = app.create_admin().await;
+        let url = upload_moved_but_not_marked(&app, &token, "replace").await;
+        let id = url.rsplit('/').next().unwrap();
+
+        // Renaming keeps size and modification time, so only the path differs.
+        let outside = app.data_dir.path().join("outside.txt");
+        std::fs::rename(app.root_dir.path().join("a.txt"), &outside).unwrap();
+        let target = if absolute {
+            outside.to_string_lossy().into_owned()
+        } else {
+            let data_dir = app.data_dir.path().file_name().unwrap().to_string_lossy();
+            format!("../{data_dir}/outside.txt")
+        };
+        let marker = app
+            .data_dir
+            .path()
+            .join("cache/uploads")
+            .join(format!("{id}.moving"));
+        let written = std::fs::read_to_string(&marker).unwrap();
+        let identity: Vec<&str> = written.splitn(3, '\n').take(2).collect();
+        std::fs::write(&marker, format!("{}\n{target}", identity.join("\n"))).unwrap();
+
+        let resp = head_upload(&app, &token, &url).await;
+        assert_eq!(resp.status(), 404, "absolute: {absolute}");
+    }
+}
+
+#[tokio::test]
+async fn tus_retry_after_the_move_rejects_extra_bytes_and_checksums() {
+    let app = TestApp::spawn().await;
+    let token = app.create_admin().await;
+    let url = upload_moved_but_not_marked(&app, &token, "replace").await;
+
+    let resp = patch_upload(&app, &token, &url, 4, b"more".to_vec()).await;
+    assert_eq!(resp.status(), 400);
+
+    let resp = app
+        .client
+        .patch(app.url(&url))
+        .bearer_auth(&token)
+        .header("Upload-Offset", "4")
+        .header("Content-Type", "application/offset+octet-stream")
+        .header("Upload-Checksum", format!("sha256 {}", b64(&[0u8; 32])))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 400);
+    assert_eq!(completed_flag(&app).await, Some(false));
+
+    let resp = patch_upload(&app, &token, &url, 4, Vec::new()).await;
+    assert_eq!(resp.status(), 204);
     assert_eq!(read(&app, "a.txt"), b"data");
 }

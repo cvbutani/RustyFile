@@ -2,8 +2,8 @@ import { memo } from 'react'
 import { Trash, Download, Expand } from 'iconoir-react'
 import type { FileEntry } from '../lib/types'
 import { formatSize, formatDate } from '../lib/format'
-import { encodeFsPath } from '../lib/paths'
-import { isExtractableArchive, directoryZipUrl } from '../lib/archive'
+import { isExtractableArchive } from '../lib/archive'
+import { downloadHref } from '../lib/rowActions'
 import { iconButton, meta } from '../lib/ui'
 import TypeTile from './TypeTile'
 import FileActionMenu from './actions/FileActionMenu'
@@ -87,9 +87,7 @@ export default memo(function FileTile({
           </button>
         )}
         <a
-          href={
-            entry.is_dir ? directoryZipUrl(entry.path) : `/api/fs/download/${encodeFsPath(entry.path)}`
-          }
+          href={downloadHref(entry)}
           className={iconButton}
           title={entry.is_dir ? 'Download as ZIP' : 'Download'}
           aria-label={entry.is_dir ? `Download ${entry.name} as ZIP` : `Download ${entry.name}`}

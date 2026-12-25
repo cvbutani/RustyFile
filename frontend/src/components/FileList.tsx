@@ -7,6 +7,8 @@ import FileRow from './FileRow'
 import FileTile from './FileTile'
 import ListingControls from './ListingControls'
 import Loading from './Loading'
+import { reloadTags, useTags } from './tags/store'
+import { withTag } from '../lib/tags'
 import { ledgerLabel, secondaryButton } from '../lib/ui'
 
 const VIEW_KEY = 'rustyfile.view'
@@ -18,6 +20,8 @@ interface FileListProps {
   selected: Set<string>
   onToggleSelect: (path: string) => void
   onExtract?: (path: string) => void
+  tagFilter: number | null
+  onTagFilterChange: (tagId: number | null) => void
 }
 
 export default function FileList({
@@ -27,8 +31,11 @@ export default function FileList({
   selected,
   onToggleSelect,
   onExtract,
+  tagFilter,
+  onTagFilterChange,
 }: FileListProps) {
-  const { listing, loading, error, sort, setSort, loadMore, loadingMore, moreError } = files
+  const { listing, loading, error, sort, setSort, loadMore, loadingMore, moreError, loadAll } = files
+  const { byPath } = useTags()
   const [view, setViewState] = useState<ViewMode>(() => parseView(readPreference(VIEW_KEY)))
   const scrollRef = useRef<HTMLDivElement>(null)
   const sentinelRef = useRef<HTMLDivElement>(null)
@@ -44,6 +51,23 @@ export default function FileList({
     // bulk delete would remove them unseen.
     selected.forEach(onToggleSelect)
     setSort(next)
+  }
+
+  // Tagged items follow renames and other people's changes.
+  useEffect(() => {
+    if (listing) void reloadTags()
+  }, [listing])
+
+  // A filter covers the whole folder, not only the pages loaded so far.
+  const partial = tagFilter !== null && Boolean(listing?.next_cursor)
+  useEffect(() => {
+    if (partial) loadAll().catch(() => {})
+  }, [partial, loadAll])
+
+  const changeTagFilter = (next: number | null) => {
+    // As with sorting, nothing may stay selected out of sight.
+    selected.forEach(onToggleSelect)
+    onTagFilterChange(next)
   }
 
   // Load the next page as its end comes near. After a failure only the button
@@ -84,9 +108,12 @@ export default function FileList({
 
   const selectMode = selected.size > 0
   // The server sorts, folders first, so the order of `items` is kept.
+  const shown = withTag(listing.items, byPath, tagFilter)
+  const folders = shown.filter((e) => e.is_dir)
+  const documents = shown.filter((e) => !e.is_dir)
   const groups = [
-    { label: 'Folders', count: listing.num_dirs, entries: listing.items.filter((e) => e.is_dir) },
-    { label: 'Files', count: listing.num_files, entries: listing.items.filter((e) => !e.is_dir) },
+    { label: 'Folders', count: tagFilter === null ? listing.num_dirs : folders.length, entries: folders },
+    { label: 'Files', count: tagFilter === null ? listing.num_files : documents.length, entries: documents },
   ]
   const Item = view === 'grid' ? FileTile : FileRow
   const items = (entries: FileEntry[]) =>
@@ -105,7 +132,14 @@ export default function FileList({
 
   return (
     <div className="flex-1 flex flex-col min-h-0">
-      <ListingControls sort={sort} onSortChange={changeSort} view={view} onViewChange={setView} />
+      <ListingControls
+        sort={sort}
+        onSortChange={changeSort}
+        view={view}
+        onViewChange={setView}
+        tagFilter={tagFilter}
+        onTagFilterChange={changeTagFilter}
+      />
 
       <div ref={scrollRef} className="flex-1 overflow-y-auto pb-36 md:pb-0">
         {listing.truncated && (
@@ -123,6 +157,10 @@ export default function FileList({
             <span className={ledgerLabel}>Modified</span>
             <span />
           </div>
+        )}
+
+        {shown.length === 0 && !partial && (
+          <p className="py-12 px-6 text-center text-[15px] text-ink-2">Nothing here has this tag.</p>
         )}
 
         {groups.map(

@@ -1,10 +1,11 @@
-use axum::extract::{Query, State};
+use axum::extract::{Extension, Query, State};
 use axum::middleware;
 use axum::routing::get;
 use axum::{Json, Router};
 
 use crate::api::middleware::auth::require_auth;
 use crate::error::AppError;
+use crate::services::access::Caller;
 use crate::services::search_index::{SearchIndex, SearchQuery, SearchResults};
 use crate::state::AppState;
 
@@ -23,15 +24,17 @@ use crate::state::AppState;
 )]
 pub(crate) async fn search(
     State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
     Query(query): Query<SearchQuery>,
 ) -> Result<Json<SearchResults>, AppError> {
     if query.q.is_empty() {
         return Err(AppError::BadRequest("Search query 'q' is required".into()));
     }
+    // Refused here so that a bad `path` is a 4xx, not a failed search.
     if let Some(path) = &query.path {
-        crate::services::file_ops::reject_parent_segments(path)?;
+        caller.scope.physical(path)?;
     }
-    let results = state.search_indexer.search(query).await?;
+    let results = state.search_indexer.search(query, &caller.scope).await?;
     Ok(Json(results))
 }
 

@@ -41,6 +41,10 @@ Most self-hosted file browsers are written in Go or PHP. RustyFile takes a diffe
 - **Delta sync** -- a persisted change journal (`/api/changes?since=`) so a mobile client can catch up after being offline
 - **Trash + restore** -- deletes are recoverable, with configurable retention
 - **Version history** -- the previous content of every overwritten file is snapshotted, downloadable and restorable
+- **Multiple users** -- a private folder for each user and one shared folder, optional quotas ([details](#users))
+- **Activity log** -- who did what, when and through which client (`/api/activity`)
+- **Tags and comments** -- colored tags to filter listings and search by, and comments on files and folders ([details](#tags-and-comments))
+- **Share links** -- view and download links for a file or folder, with optional password, expiry and download limit ([details](#share-links))
 - **Favorites + Recent** -- server-side starred paths and a recent-files feed
 - **Two-factor authentication** -- TOTP with one-time recovery codes, plus password change
 - **Conditional writes** -- `If-Match` / `If-None-Match` with ETags prevent silent overwrites from multiple devices
@@ -48,10 +52,13 @@ Most self-hosted file browsers are written in Go or PHP. RustyFile takes a diffe
 - **OpenAPI contract** -- machine-readable spec at `/api/openapi.json`, guarded by a snapshot test
 - **Authentication** -- JWT (HS256) + Argon2id password hashing, HttpOnly cookie and Bearer token support
 - **File watching** -- filesystem changes update the search index, invalidate directory caches, feed SSE events and the change journal
+- **Video thumbnails** -- one frame per video, made on first view (needs `ffmpeg`)
+- **OCR** -- optional text recognition of images and scanned PDFs for content search
+- **Database backups** -- scheduled and on-demand snapshots with a `restore` command
 - **Rate limiting** -- per-IP login throttling (10 attempts / 15 minutes) via token bucket
 - **Caching** -- ETag conditional requests (304 Not Modified), LRU directory listing cache with TTL, immutable thumbnail cache
 - **Security headers** -- CSP, X-Content-Type-Options, X-Frame-Options, restrictive CORS
-- **Zero-config onboarding** -- first visit creates the owner account, no config files needed
+- **Zero-config onboarding** -- first visit creates the first admin account, no config files needed
 - **Installable PWA** -- the web UI can be installed with an offline shell
 
 ## Quick Start
@@ -61,7 +68,7 @@ Most self-hosted file browsers are written in Go or PHP. RustyFile takes a diffe
 ```bash
 curl -fsSL https://github.com/cvbutani/RustyFile/releases/latest/download/rustyfile-linux-amd64.tar.gz | tar xz
 ./rustyfile --root ./my-files --port 8080
-# Visit http://localhost:8080 to create your owner account
+# Visit http://localhost:8080 to create the first admin account
 ```
 
 ### Docker
@@ -107,7 +114,7 @@ make build
 
 ## Mobile / API Clients
 
-RustyFile is a single-owner drive designed to back a custom mobile app (the reference client is Kotlin Multiplatform).
+RustyFile is designed to back a custom mobile app (the reference client is Kotlin Multiplatform).
 
 1. Open the web UI and go to **Settings → API Tokens**, create a token and copy it (it is shown once).
 2. Send it on every request: `Authorization: Bearer rf_…`.
@@ -153,6 +160,31 @@ Modification times are not preserved. Use `--size-only` (misses edits that keep 
 
 Behind a reverse proxy, allow the WebDAV methods, raise the body limit, keep the original `Host` header including any port (on a port other than 443, use `$http_host` in nginx, not `$host`), set `X-Forwarded-Proto`, and list the proxy in `RUSTYFILE_TRUSTED_PROXIES`. The nginx example under [Deployment](#deployment) does the headers.
 
+## Users
+
+The first admin's private folder is the storage root, so files that were there before stay where they are. Every other user gets a private folder under `.rustyfile_users/`. Everyone shares one folder, stored in `.rustyfile_shared/`, that appears as `Shared` at the top of each user's files (`Shared (2)` if that name was already taken).
+
+Admins create, disable and delete users and reset passwords under Settings, with a web session (`/api/users`); API tokens cannot. Only the first admin can change the first admin's account.
+
+- No user can open another user's private folder, admins included. Admins are still trusted: they can reset another user's password and sign in as them, and the activity log shows them file names in private folders.
+- A quota limits the files in the private folder. Trash, version history, unfinished uploads and the shared folder do not count against it.
+- Version history made in a private folder stays there when the file is moved into `Shared`. A file moved out of `Shared` takes its history with it.
+- Deleting a user keeps their folder on disk unless you choose to delete the files too.
+- The server does not provide TLS. Put a reverse proxy in front of it before other people sign in over a network.
+- Downgrading to a version without users is not supported: back up the database first.
+
+## Share links
+
+Create a link from the menu of a file or folder, and list or revoke links under Shared links. Anyone who can reach the server and has the link can view and download without an account.
+
+- The link is shown once. Only a hash of its token is stored.
+- A link stops working when its creator loses access to the item or is disabled or deleted. It follows renames made through the server and is revoked when the item is trashed or deleted.
+- A link to a folder covers what is inside it, including files added later. Symlinks are not followed.
+- With a download limit, every request costs one download and previews are off.
+- Downloads through a link appear in the activity log under its creator, as `share_link`.
+- A file deleted directly on disk revokes its links too, once the server notices. If it is deleted and replaced while the server is stopped, the link opens the new file.
+- Behind a reverse proxy, set `--trusted-proxies` so that rate limits apply to each visitor, and keep `/s/` and `/api/public/shares/` out of its access log: the paths contain the token.
+
 ## Configuration
 
 RustyFile uses layered configuration (highest priority wins):
@@ -189,12 +221,47 @@ CLI flags  >  Environment variables (RUSTYFILE_*)  >  config.toml  >  Defaults
 | `--session-max-age-hours` | `RUSTYFILE_SESSION_MAX_AGE_HOURS` | `720` | Longest a web session can be kept alive by refreshing (0 = no limit) |
 | `--changes-retention-days` | `RUSTYFILE_CHANGES_RETENTION_DAYS` | `30` | Days to keep the delta-sync change journal (0 = forever) |
 | `--trash-retention-days` | `RUSTYFILE_TRASH_RETENTION_DAYS` | `30` | Days to keep trashed items (0 = forever) |
+| `--activity-retention-days` | `RUSTYFILE_ACTIVITY_RETENTION_DAYS` | `90` | Days to keep the activity log (0 = forever) |
 | `--max-versions-per-file` | `RUSTYFILE_MAX_VERSIONS_PER_FILE` | `10` | Maximum versions kept per file (0 = unlimited) |
 | `--version-retention-days` | `RUSTYFILE_VERSION_RETENTION_DAYS` | `90` | Days to keep file versions (0 = forever) |
 | `--dav-enabled` | `RUSTYFILE_DAV_ENABLED` | `false` | Serve the root over WebDAV at `/dav` |
 | `--dav-allow-insecure` | `RUSTYFILE_DAV_ALLOW_INSECURE` | `false` | Accept WebDAV over plain HTTP from other machines |
+| `--ocr-enabled` | `RUSTYFILE_OCR_ENABLED` | `false` | Read text in images and scanned PDFs for content search |
+| `--ocr-languages` | `RUSTYFILE_OCR_LANGUAGES` | `eng` | Tesseract language codes, comma-separated |
+| `--ocr-max-file-bytes` | `RUSTYFILE_OCR_MAX_FILE_BYTES` | `20971520` | Largest file OCR reads (20 MB) |
+| `--ocr-max-pages` | `RUSTYFILE_OCR_MAX_PAGES` | `20` | Pages of a scanned PDF that are read |
+| `--ocr-timeout-secs` | `RUSTYFILE_OCR_TIMEOUT_SECS` | `120` | Time limit per file |
+| `--backup-interval-hours` | `RUSTYFILE_BACKUP_INTERVAL_HOURS` | `24` | Hours between database snapshots (0 = no schedule) |
+| `--backup-keep` | `RUSTYFILE_BACKUP_KEEP` | `7` | Snapshots to keep (0 = all) |
 
 See [`config.toml.example`](config.toml.example) for a full example.
+
+## Tags and Comments
+
+- The list of tags is shared: every user sees every tag name. Anyone may create a tag and put it on something they can access. Only its creator or an admin renames, recolors or deletes it.
+- Whoever can access a file or folder reads and adds its comments. The author edits and deletes their own; an admin can delete any they can see.
+- Both follow rename, move, trash and restore, including a move into `Shared`, where everyone can then read them. Copies start without them.
+- They are keyed by path. A rename made directly on disk is followed when the server sees it as one. A file deleted directly on disk loses its tags and comments, unless the server is stopped at the time.
+
+### OCR
+
+OCR needs `tesseract` with the data for each configured language, and `pdftoppm` (poppler-utils) for scanned PDFs. The Docker image includes both with English data. Files are read in the background, one at a time.
+
+### Database backups
+
+Snapshots are written to `<data-dir>/backups`, readable only by the service user. They contain password hashes and 2FA secrets. They do not contain your files, trash or versions, and they sit on the same disk as the database: copy them elsewhere to survive a disk failure.
+
+To restore, stop the server, then run `restore` with the same data directory settings:
+
+```bash
+rustyfile restore rustyfile-20260101T030000000Z.db
+# Docker Compose
+docker compose stop rustyfile
+docker compose run --rm rustyfile restore rustyfile-20260101T030000000Z.db
+docker compose start rustyfile
+```
+
+The replaced database is kept in the same directory as `pre-restore-*.db`. Web sessions are signed out and share links are removed. Passwords and API tokens return to their state at the time of the snapshot, so revoke again any token revoked since.
 
 ## API Reference
 
@@ -206,10 +273,14 @@ The authoritative contract is the OpenAPI document served at `GET /api/openapi.j
 |--------|------|-------------|
 | `GET` | `/api/health` | Health check |
 | `GET` | `/api/setup/status` | Setup required? `{ setup_required: bool }` |
-| `POST` | `/api/setup/admin` | Create initial owner account (first run only) |
+| `POST` | `/api/setup/admin` | Create the first admin account (first run only) |
 | `POST` | `/api/auth/login` | Login with username/password (+ `otp` or `recovery_code` when 2FA is enabled) |
 | `POST` | `/api/auth/logout` | Logout (clears HttpOnly cookie) |
 | `POST` | `/api/auth/refresh` | Refresh JWT token |
+| `GET` | `/api/public/shares/{token}` | What a share link points to |
+| `POST` | `/api/public/shares/{token}/unlock` | Exchange a link's password for a one-hour grant |
+| `GET` | `/api/public/shares/{token}/files` | Contents of a shared folder |
+| `GET` | `/api/public/shares/{token}/download` | A shared file, or a folder as a ZIP |
 
 ### Protected Endpoints
 
@@ -262,11 +333,22 @@ Conditional writes: send `If-Match: <etag>` to overwrite only the version you la
 | `PUT` | `/api/favorites/{path}` | Star a path |
 | `DELETE` | `/api/favorites/{path}` | Unstar a path |
 | `GET` | `/api/recent` | Recently changed existing paths |
+| `GET`, `POST` | `/api/tags` | List tags, or create one (`{ name, color }`) |
+| `PATCH`, `DELETE` | `/api/tags/{id}` | Rename or recolor, or delete a tag |
+| `GET` | `/api/tags/assignments` | Every tagged item you can access |
+| `PUT`, `DELETE` | `/api/tags/{id}/files/{path}` | Tag or untag an item |
+| `GET`, `POST` | `/api/comments/files/{path}` | Read or add comments (`{ body }`) |
+| `PATCH`, `DELETE` | `/api/comments/{id}` | Edit or delete a comment |
+| `GET` | `/api/shares` | List your share links |
+| `POST` | `/api/shares` | Create a share link |
+| `DELETE` | `/api/shares/{id}` | Revoke a share link |
 | `GET` | `/api/system/stats` | Storage usage (root, trash, versions, thumbnails, DB) and disk space |
 | `GET` | `/api/system/disk` | Total and free bytes of the disk holding the served root |
+| `GET` | `/api/system/backups` | List database snapshots (admin) |
+| `POST` | `/api/system/backups` | Take a database snapshot now (admin) |
 | `GET` | `/api/openapi.json` | OpenAPI document |
 
-Search supports these query parameters: `q` (query), `scope` (names/content/both), `type` (file/dir/image/video/audio/document), `min_size`, `max_size`, `after`, `before`, `path` (scope to directory), `limit` (default 50), `offset`.
+Search supports these query parameters: `q` (query), `scope` (names/content/both), `type` (file/dir/image/video/audio/document), `min_size`, `max_size`, `after`, `before`, `path` (scope to directory), `tag` (tag id), `limit` (default 50), `offset`.
 
 #### TUS Resumable Uploads
 
@@ -284,7 +366,7 @@ Upload metadata is base64-encoded in the `Upload-Metadata` header with `filename
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/api/thumbs/{path}?size=64\|128\|256\|300\|512` | Image thumbnail (JPEG, cached) |
+| `GET` | `/api/thumbs/{path}?size=64\|128\|256\|300\|512` | Image or video thumbnail (JPEG, cached) |
 
 #### HLS Video Streaming
 
@@ -323,7 +405,7 @@ For adaptive streaming, the HLS endpoints transcode video into segments on deman
 
 ```
 Web UI:
-1. POST /api/setup/admin   -- First run: create owner, get JWT
+1. POST /api/setup/admin   -- First run: create the first admin, get JWT
 2. POST /api/auth/login    -- Subsequent: login, get JWT
 3. Cookie or Authorization: Bearer <jwt>
 4. POST /api/auth/refresh  -- Renew before expiry
@@ -448,7 +530,7 @@ frontend/                  -- React 19 + TypeScript + Vite + Tailwind CSS SPA
 
 ## Development
 
-**Prerequisites:** Rust 1.91.0 (pinned in `rust-toolchain.toml`), Node 22+ and pnpm for frontend work. Optional: `ffmpeg` for HLS video transcoding.
+**Prerequisites:** Rust 1.91.0 (pinned in `rust-toolchain.toml`), Node 22+ and pnpm for frontend work. Optional: `ffmpeg` for HLS video transcoding and video thumbnails; `tesseract` and `pdftoppm` for OCR.
 
 ```bash
 make dev          # frontend dev server + Rust backend in parallel
@@ -488,7 +570,7 @@ server {
 
 ### Production Checklist
 
-- [ ] Set a strong owner password on first run
+- [ ] Set a strong admin password on first run
 - [ ] Configure TLS (directly or via reverse proxy)
 - [ ] Set `RUSTYFILE_ROOT` to the directory you want to serve
 - [ ] Ensure `RUSTYFILE_DATA_DIR` is on persistent storage (DB, trash, versions)

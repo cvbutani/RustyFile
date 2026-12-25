@@ -1,6 +1,10 @@
+pub mod activity;
+mod annotated;
 pub mod archive;
 pub mod auth;
+pub mod backups;
 pub mod changes;
+pub mod comments;
 mod dav;
 pub mod download;
 pub mod events;
@@ -12,13 +16,17 @@ pub mod media;
 pub mod middleware;
 pub mod openapi;
 pub mod ops;
+pub mod public_shares;
 pub mod search;
 pub mod setup;
+pub mod shares;
 pub mod system;
+pub mod tags;
 pub mod thumbs;
 pub mod tokens;
 pub mod trash;
 pub mod tus;
+pub mod users;
 pub mod versions;
 
 use std::net::{IpAddr, SocketAddr};
@@ -80,6 +88,17 @@ pub(crate) fn rate_limit_key(ip: &str) -> String {
     }
 }
 
+/// A share link's token is a credential and must not reach the logs.
+fn redact_share_token(path: &str) -> std::borrow::Cow<'_, str> {
+    for prefix in ["/api/public/shares/", "/s/"] {
+        if let Some(rest) = path.strip_prefix(prefix) {
+            let tail = rest.find('/').map_or("", |at| &rest[at..]);
+            return format!("{prefix}[token]{tail}").into();
+        }
+    }
+    path.into()
+}
+
 pub(crate) fn extract_client_ip(
     headers: &axum::http::HeaderMap,
     peer_addr: Option<SocketAddr>,
@@ -138,12 +157,19 @@ pub fn build_router(state: AppState) -> Router {
         )
         .nest("/fs", files::routes(state.clone()))
         .nest("/tokens", tokens::routes(state.clone()))
+        .nest("/users", users::routes(state.clone()))
+        .nest("/activity", activity::routes(state.clone()))
+        .nest("/tags", tags::routes(state.clone()))
+        .nest("/comments", comments::routes(state.clone()))
+        .nest("/shares", shares::routes(state.clone()))
+        .nest("/public/shares", public_shares::routes(state.clone()))
         .nest("/changes", changes::routes(state.clone()))
         .nest("/versions", versions::routes(state.clone()))
         .nest("/media", media::routes(state.clone()))
         .nest("/favorites", favorites::favorite_routes(state.clone()))
         .nest("/recent", favorites::recent_routes(state.clone()))
         .nest("/system", system::routes(state.clone()))
+        .nest("/system/backups", backups::routes(state.clone()))
         .nest("/openapi.json", openapi::routes(state.clone()))
         // Axum nest doesn't match trailing slash.
         .route("/fs/", get(|| async { Redirect::permanent("/api/fs") }))
@@ -190,7 +216,7 @@ pub fn build_router(state: AppState) -> Router {
             tracing::info_span!(
                 "request",
                 method = %request.method(),
-                path = %request.uri().path(),
+                path = %redact_share_token(request.uri().path()),
                 client_ip = %client_ip,
             )
         });
@@ -354,6 +380,20 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert("x-forwarded-for", HeaderValue::from_str(value).unwrap());
         headers
+    }
+
+    #[test]
+    fn share_tokens_are_kept_out_of_logs() {
+        for (path, logged) in [
+            ("/s/abc", "/s/[token]"),
+            (
+                "/api/public/shares/abc/download",
+                "/api/public/shares/[token]/download",
+            ),
+            ("/api/fs/s/abc", "/api/fs/s/abc"),
+        ] {
+            assert_eq!(redact_share_token(path), logged);
+        }
     }
 
     #[test]

@@ -496,6 +496,7 @@ async fn put_honors_conditions_and_limits() {
     let left: Vec<_> = std::fs::read_dir(dav.app.root_dir.path())
         .unwrap()
         .map(|e| e.unwrap().file_name())
+        .filter(|name| name != ".rustyfile_shared")
         .collect();
     assert_eq!(left, ["a.txt"]);
 }

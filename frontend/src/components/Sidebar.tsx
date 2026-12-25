@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { NavLink } from 'react-router'
-import { Clock, Folder, Settings, Star, Trash } from 'iconoir-react'
+import { Activity, Clock, Folder, Link as LinkIcon, Settings, Star, Trash } from 'iconoir-react'
 import { api } from '../api/client'
 import type { DirListing } from '../lib/types'
 import Brand from './Brand'
@@ -59,6 +59,14 @@ export default function Sidebar() {
         <NavLink to="/recent" className={linkClass}>
           <Clock width={20} height={20} strokeWidth={1.8} />
           Recent
+        </NavLink>
+        <NavLink to="/shares" className={linkClass}>
+          <LinkIcon width={20} height={20} strokeWidth={1.8} />
+          Shared links
+        </NavLink>
+        <NavLink to="/activity" className={linkClass}>
+          <Activity width={20} height={20} strokeWidth={1.8} />
+          Activity
         </NavLink>
         <NavLink to="/trash" className={linkClass}>
           <Trash width={20} height={20} strokeWidth={1.8} />

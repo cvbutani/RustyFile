@@ -41,6 +41,9 @@ changes_retention_days = 30
 # Days to keep trashed items before permanent deletion (0 = keep forever).
 trash_retention_days = 30
 
+# Days to keep the activity log (0 = keep forever).
+activity_retention_days = 90
+
 # File version history: max versions per file (0 = unlimited) and days to keep.
 max_versions_per_file = 10
 version_retention_days = 90
@@ -66,3 +69,16 @@ setup_timeout_minutes = 5
 # trusted proxy sends X-Forwarded-Proto: https. This accepts it anyway (trusted
 # LAN, Docker port mapping): tokens then cross the network unencrypted.
 # dav_allow_insecure = false
+
+# OCR of images and scanned PDFs for content search. Needs tesseract, and
+# pdftoppm (poppler-utils) for PDFs. Off by default.
+# ocr_enabled = true
+# ocr_languages = "eng"              # comma-separated, e.g. "eng,deu"
+# ocr_max_file_bytes = 20971520
+# ocr_max_pages = 20
+# ocr_timeout_secs = 120
+
+# Database snapshots in <data_dir>/backups. Restore with `rustyfile restore NAME`
+# while the server is stopped.
+# backup_interval_hours = 24         # 0 = only on demand
+# backup_keep = 7                    # 0 = keep all

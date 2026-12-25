@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Copy, Plus, Trash } from 'iconoir-react'
 import { api } from '../api/client'
+import BackupSettings from '../components/BackupSettings'
+import { useAuth } from '../hooks/auth-context'
 import { formatDate, formatSize } from '../lib/format'
 import Loading from '../components/Loading'
+import UsersSettings from '../components/UsersSettings'
 import { field, iconButton, pageTitle, secondaryButton as buttonClass } from '../lib/ui'
 
 interface ApiToken {
@@ -84,6 +87,8 @@ function Field({
 }
 
 export default function SettingsPage() {
+  const { user, logout } = useAuth()
+  const isAdmin = user?.role === 'admin'
   const [tokens, setTokens] = useState<ApiToken[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -273,6 +278,20 @@ export default function SettingsPage() {
           </div>
         )}
 
+        {user && (
+          <Section title="Account" hint={`Signed in as ${user.username}`}>
+            <button type="button" onClick={logout} className={buttonClass}>
+              Sign out
+            </button>
+          </Section>
+        )}
+
+        {user?.role === 'admin' && (
+          <Section title="Users" hint="Each has a private folder; everyone shares the Shared folder">
+            <UsersSettings currentUserId={user.id} />
+          </Section>
+        )}
+
         <Section title="Password" hint="Used for the web session and to manage 2FA">
           <Field
             value={currentPassword}
@@ -414,6 +433,8 @@ export default function SettingsPage() {
             <p className="text-[14px] text-ink-2">Unavailable</p>
           )}
         </Section>
+
+        {isAdmin && <BackupSettings />}
 
         <Section title="API Tokens" hint="For mobile clients: Authorization: Bearer rf_…">
           <div className="flex flex-col sm:flex-row gap-2">

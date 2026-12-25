@@ -3,7 +3,7 @@
 //! conflict with Axum's wildcard matching).
 
 use axum::body::Body;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::{header, StatusCode};
 use axum::middleware;
 use axum::response::Response;
@@ -15,6 +15,8 @@ use tokio_util::io::ReaderStream;
 use crate::api::middleware::auth::require_auth;
 use crate::db::version_repo::{self, VersionEntry};
 use crate::error::AppError;
+use crate::services::access::Caller;
+use crate::services::activity::{self, Action};
 use crate::services::change_log::{self, ChangeKind};
 use crate::services::search_index::SearchIndex;
 use crate::services::{file_ops, versions};
@@ -52,13 +54,20 @@ pub(crate) struct RestoreVersionResponse {
 )]
 pub(crate) async fn list_versions(
     State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
     Query(query): Query<ListVersionsQuery>,
 ) -> Result<Json<VersionListResponse>, AppError> {
-    // Validate the path shape even though the file may no longer exist:
-    // versions outlive deletions.
-    let _ = file_ops::safe_resolve(&state.canonical_root, &query.path)?;
+    // Checked even though the file may no longer exist: versions outlive
+    // deletions.
+    caller.scope.resolve(&state.canonical_root, &query.path)?;
 
-    let versions = version_repo::list(&state.db, &query.path).await?;
+    let stored = caller.scope.physical(&query.path)?;
+    let mut versions = version_repo::list(&state.db, &stored).await?;
+    if let Some(path) = caller.scope.virtual_path(&stored) {
+        for version in &mut versions {
+            version.path = path.clone();
+        }
+    }
     Ok(Json(VersionListResponse { versions }))
 }
 
@@ -76,11 +85,10 @@ pub(crate) async fn list_versions(
 )]
 pub(crate) async fn download_version(
     State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
     Path(id): Path<i64>,
 ) -> Result<Response, AppError> {
-    let entry = version_repo::find(&state.db, id)
-        .await?
-        .ok_or_else(|| AppError::NotFound("Version not found".into()))?;
+    let entry = find_visible(&state, &caller, id).await?;
 
     let payload = versions::versions_dir(&state.config.data_dir).join(&entry.content_hash);
     let file = tokio::fs::File::open(&payload)
@@ -122,8 +130,24 @@ pub(crate) async fn download_version(
 )]
 pub(crate) async fn restore_version(
     State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
     Path(id): Path<i64>,
 ) -> Result<Json<RestoreVersionResponse>, AppError> {
+    let entry = find_visible(&state, &caller, id).await?;
+    if caller.quota_bytes.is_some() {
+        let current = tokio::fs::metadata(state.canonical_root.join(&entry.path))
+            .await
+            .map_or(0, |m| m.len());
+        let payload = versions::versions_dir(&state.config.data_dir).join(&entry.content_hash);
+        let restored = tokio::fs::metadata(payload).await.map_or(0, |m| m.len());
+        caller
+            .check_quota(
+                &state.canonical_root,
+                &entry.path,
+                restored.saturating_sub(current),
+            )
+            .await?;
+    }
     let path = versions::restore(
         &state.db,
         &state.config.data_dir,
@@ -146,11 +170,36 @@ pub(crate) async fn restore_version(
     });
 
     change_log::record_best_effort(&state.db, &path, ChangeKind::Modified, None).await;
+    activity::record(
+        &state.db,
+        &caller,
+        Action::RestoreVersion,
+        Some(&path),
+        None,
+    )
+    .await;
 
+    let path = caller.scope.virtual_path(&path).unwrap_or_default();
     Ok(Json(RestoreVersionResponse {
         message: format!("Restored version to {path}"),
         path,
     }))
+}
+
+/// A version of a file in the caller's folders. Ids are global, so another
+/// user's version answers as if it did not exist.
+async fn find_visible(
+    state: &AppState,
+    caller: &Caller,
+    id: i64,
+) -> Result<VersionEntry, AppError> {
+    let missing = || AppError::NotFound("Version not found".into());
+    let entry = version_repo::find(&state.db, id)
+        .await?
+        .ok_or_else(missing)?;
+    let path = caller.scope.virtual_path(&entry.path).ok_or_else(missing)?;
+    caller.scope.resolve(&state.canonical_root, &path)?;
+    Ok(entry)
 }
 
 pub fn routes(state: AppState) -> Router<AppState> {

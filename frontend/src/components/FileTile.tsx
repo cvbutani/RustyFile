@@ -6,6 +6,7 @@ import { isExtractableArchive } from '../lib/archive'
 import { downloadHref } from '../lib/rowActions'
 import { iconButton, meta } from '../lib/ui'
 import TypeTile from './TypeTile'
+import TagDots from './tags/TagDots'
 import FileActionMenu from './actions/FileActionMenu'
 
 interface FileTileProps {
@@ -65,7 +66,10 @@ export default memo(function FileTile({
 
       {/* Its click reaches the tile's handler; being a button makes it reachable by keyboard. */}
       <button type="button" className="block w-full min-w-0 px-2.5 pt-2 text-left" title={entry.name}>
-        <span className="block truncate text-[15px] font-medium text-ink">{entry.name}</span>
+        <span className="flex items-center gap-2">
+          <span className="truncate text-[15px] font-medium text-ink">{entry.name}</span>
+          <TagDots path={entry.path} />
+        </span>
         <span className={`${meta} block truncate`}>
           {entry.is_dir ? 'Folder' : formatSize(entry.size)} · {formatDate(entry.modified)}
         </span>

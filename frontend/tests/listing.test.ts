@@ -59,4 +59,5 @@ test('only formats the server can decode get a thumbnail URL', () => {
     assert.equal(thumbnailUrl(entry('a', mime), 300), null, String(mime))
   }
   assert.equal(thumbnailUrl(entry('d.png', 'image/png', true), 300), null)
+  for (const mime of ['video/mp4', 'video/x-matroska']) assert.ok(thumbnailUrl(entry('a', mime), 300))
 })

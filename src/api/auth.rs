@@ -14,6 +14,8 @@ use totp_rs::{Algorithm, Secret, TOTP};
 use crate::api::middleware::auth::{require_auth, require_fresh_principal, Principal};
 use crate::db::{session_repo, user_repo};
 use crate::error::AppError;
+use crate::services::access::{Caller, ClientKind};
+use crate::services::activity::{self, Action};
 use crate::state::AppState;
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -122,6 +124,7 @@ pub(crate) async fn validate_session_token(
     let user = user_repo::find_by_id(&state.db, claims.sub)
         .await?
         .ok_or_else(|| AppError::Unauthorized("User not found".into()))?;
+    crate::api::middleware::auth::require_enabled(&user)?;
     Ok((claims, user))
 }
 
@@ -289,6 +292,8 @@ async fn login(
                     "Invalid username or password".into(),
                 ));
             }
+            // Only said to someone who knows the password.
+            crate::api::middleware::auth::require_enabled(&user)?;
 
             if let Some(two_factor) = user_repo::get_2fa(&state.db, user.id).await? {
                 if two_factor.enabled {
@@ -330,6 +335,8 @@ async fn login(
             );
 
             remember_client(client);
+            let caller = Caller::new(&state, &user, ClientKind::Web);
+            activity::record(&state.db, &caller, Action::SignIn, None, None).await;
 
             Ok((
                 StatusCode::OK,
@@ -428,6 +435,7 @@ async fn refresh(
     let user = user_repo::find_by_id(&state.db, claims.sub)
         .await?
         .ok_or_else(|| AppError::Unauthorized("User not found".into()))?;
+    crate::api::middleware::auth::require_enabled(&user)?;
     let new_jti = uuid::Uuid::new_v4().to_string();
     let new_expires_at = now + (state.config.jwt_expiry_hours as i64) * 3600;
     if !session_repo::rotate(
@@ -1003,6 +1011,33 @@ async fn disable_2fa(
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
+pub(crate) struct MeResponse {
+    user: user_repo::User,
+    /// Name of the shared folder in this user's root.
+    shared_folder: String,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/auth/me",
+    tag = "auth",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 200, body = MeResponse, description = "The signed-in user"),
+        (status = 401, body = crate::api::openapi::ErrorBody),
+    )
+)]
+pub(crate) async fn me(
+    State(state): State<AppState>,
+    Extension(user): Extension<user_repo::User>,
+) -> Json<MeResponse> {
+    Json(MeResponse {
+        user,
+        shared_folder: state.shared_name.to_string(),
+    })
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub(crate) struct TwoFactorStatusResponse {
     enabled: bool,
 }
@@ -1035,6 +1070,7 @@ async fn two_factor_status(
 
 pub fn routes(state: AppState) -> Router<AppState> {
     let protected = Router::new()
+        .route("/me", get(me))
         .route("/password", post(change_password))
         .route("/2fa/status", get(two_factor_status))
         .route("/2fa/setup", post(setup_2fa))

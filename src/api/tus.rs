@@ -19,6 +19,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::api::middleware::auth::{require_auth, Principal};
 use crate::error::AppError;
+use crate::services::access::Caller;
+use crate::services::activity::{self, Action};
 use crate::services::change_log::{self, ChangeKind};
 use crate::services::file_ops;
 use crate::services::search_index::SearchIndex;
@@ -198,7 +200,7 @@ pub(crate) async fn tus_options() -> impl IntoResponse {
 pub(crate) async fn create_upload(
     State(state): State<AppState>,
     headers: HeaderMap,
-    axum::Extension(user): axum::Extension<crate::db::user_repo::User>,
+    axum::Extension(caller): axum::Extension<Caller>,
     axum::Extension(principal): axum::Extension<Principal>,
 ) -> Result<Response, AppError> {
     let total_bytes: i64 = headers
@@ -240,7 +242,17 @@ pub(crate) async fn create_upload(
         .map(|i| metadata.swap_remove(i).1)
         .unwrap_or_default();
 
-    let dest_dir = resolve_destination(&state, &destination)?;
+    // The folder and the file in it both have to be the caller's to write.
+    let root = &state.canonical_root;
+    let folder = caller.scope.resolve(root, &destination)?;
+    let target_path = if destination.is_empty() {
+        filename.clone()
+    } else {
+        format!("{destination}/{filename}")
+    };
+    let target = caller.scope.resolve_mutable(root, &target_path)?;
+    let dest_dir = folder.path;
+    let destination = folder.rel;
 
     let conflict = metadata
         .iter()
@@ -257,6 +269,8 @@ pub(crate) async fn create_upload(
     {
         return Err(target_exists_error());
     }
+    let added = added_bytes(&target.path, total_bytes, conflict).await;
+    caller.check_quota(root, &target.rel, added).await?;
 
     let upload_id = conflict.new_upload_id();
     let cache_dir = state.config.cache_dir.clone();
@@ -285,7 +299,7 @@ pub(crate) async fn create_upload(
     let expires_str = expires_at.to_rfc3339();
 
     let uid = upload_id.clone();
-    let user_id = user.id;
+    let user_id = caller.user_id;
     let exp_str = expires_str.clone();
 
     crate::db::interact(&state.db, move |conn| {
@@ -301,7 +315,7 @@ pub(crate) async fn create_upload(
     // No PATCH follows an empty upload, so finish it now. The client gets no
     // Location on failure, so there is nothing to retry: drop the upload.
     if total_bytes == 0 {
-        if let Err(err) = complete_upload(&state, &upload_id, &principal).await {
+        if let Err(err) = complete_upload(&state, &upload_id, &caller, &principal).await {
             discard_failed_upload(&state, &upload_id, &tmp).await;
             return Err(err);
         }
@@ -342,8 +356,10 @@ pub(crate) async fn create_upload(
 pub(crate) async fn query_offset(
     State(state): State<AppState>,
     Path(upload_id): Path<String>,
+    axum::Extension(caller): axum::Extension<Caller>,
     axum::Extension(principal): axum::Extension<Principal>,
 ) -> Result<Response, AppError> {
+    require_owner(&state, &upload_id, &caller).await?;
     let uid = upload_id.clone();
 
     let (received_bytes, total_bytes, completed): (i64, i64, bool) =
@@ -368,7 +384,7 @@ pub(crate) async fn query_offset(
     if !completed && received_bytes >= total_bytes {
         let lock = upload_lock(&upload_id);
         let _guard = lock.lock().await;
-        match complete_upload(&state, &upload_id, &principal).await {
+        match complete_upload(&state, &upload_id, &caller, &principal).await {
             // Either a concurrent request finished it while we waited for the
             // lock, or it was cancelled or expired. Only the former succeeded.
             Err(AppError::UploadNotFound(id)) => {
@@ -420,6 +436,7 @@ pub(crate) async fn query_offset(
 pub(crate) async fn append_chunk(
     State(state): State<AppState>,
     Path(upload_id): Path<String>,
+    axum::Extension(caller): axum::Extension<Caller>,
     axum::Extension(principal): axum::Extension<Principal>,
     headers: HeaderMap,
     body: Body,
@@ -462,6 +479,9 @@ pub(crate) async fn append_chunk(
             }
             None => None,
         };
+
+    // Before taking the lock: a stranger's request must not touch it.
+    require_owner(&state, &upload_id, &caller).await?;
 
     // Serialize the offset check, file append, and offset update per upload-id
     // so concurrent PATCHes cannot interleave and corrupt the temp file.
@@ -614,7 +634,7 @@ pub(crate) async fn append_chunk(
     }
 
     if new_offset >= total_bytes {
-        complete_upload(&state, &upload_id, &principal).await?;
+        complete_upload(&state, &upload_id, &caller, &principal).await?;
     }
 
     let mut resp_headers = HeaderMap::new();
@@ -668,6 +688,35 @@ async fn reject_data_after_move(has_checksum: bool, body: Body) -> Result<(), Ap
     Ok(())
 }
 
+/// An upload belongs to whoever created it; to others it does not exist.
+async fn require_owner(state: &AppState, upload_id: &str, caller: &Caller) -> Result<(), AppError> {
+    let uid = upload_id.to_string();
+    let user_id = caller.user_id;
+    let owned: bool = crate::db::interact(&state.db, move |conn| {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM uploads WHERE id = ?1 AND created_by = ?2)",
+            params![uid, user_id],
+            |row| row.get(0),
+        )
+    })
+    .await?;
+    if owned {
+        Ok(())
+    } else {
+        Err(AppError::UploadNotFound(upload_id.to_string()))
+    }
+}
+
+/// Bytes a finished upload adds: less than its size when it replaces a file.
+async fn added_bytes(target: &FsPath, total_bytes: i64, conflict: Conflict) -> u64 {
+    let replaced = match conflict {
+        Conflict::Replace => tokio::fs::metadata(target).await.map_or(0, |m| m.len()),
+        Conflict::Rename | Conflict::Fail => 0,
+    };
+    (total_bytes as u64).saturating_sub(replaced)
+}
+
+/// `destination` is a stored (root-relative) path.
 fn resolve_destination(state: &AppState, destination: &str) -> Result<PathBuf, AppError> {
     if destination.is_empty() {
         Ok((*state.canonical_root).clone())
@@ -682,6 +731,7 @@ fn resolve_destination(state: &AppState, destination: &str) -> Result<PathBuf, A
 async fn complete_upload(
     state: &AppState,
     upload_id: &str,
+    caller: &Caller,
     principal: &Principal,
 ) -> Result<(), AppError> {
     crate::api::middleware::auth::require_fresh_principal(state, principal).await?;
@@ -717,7 +767,31 @@ async fn complete_upload(
             discard_failed_upload(state, upload_id, &tmp).await;
             return Err(AppError::UploadNotFound(upload_id.to_string()));
         }
-        None => move_upload(state, upload_id, &tmp, &dest_dir, &filename, total_bytes).await?,
+        None => {
+            // The folder may since have become a link to somewhere else.
+            let target = file_ops::relative_path_string(
+                dest_dir
+                    .strip_prefix(&*state.canonical_root)
+                    .map_err(|_| AppError::Forbidden("Path escapes root directory".into()))?,
+            );
+            if !caller.scope.can_access(&target) {
+                discard_failed_upload(state, upload_id, &tmp).await;
+                return Err(AppError::Forbidden("Path is outside your folders".into()));
+            }
+            let target = dest_dir.join(&filename);
+            let conflict = Conflict::of_upload_id(upload_id);
+            let added = added_bytes(&target, total_bytes, conflict).await;
+            let rel = file_ops::relative_path_string(
+                target
+                    .strip_prefix(&*state.canonical_root)
+                    .unwrap_or(&target),
+            );
+            if let Err(err) = caller.check_quota(&state.canonical_root, &rel, added).await {
+                discard_failed_upload(state, upload_id, &tmp).await;
+                return Err(err);
+            }
+            move_upload(state, upload_id, &tmp, &dest_dir, &filename, total_bytes).await?
+        }
     };
 
     let uid = upload_id.to_string();
@@ -755,6 +829,7 @@ async fn complete_upload(
         .join("/");
 
     change_log::record_best_effort(&state.db, &idx_path, ChangeKind::Modified, None).await;
+    activity::record(&state.db, caller, Action::Upload, Some(&idx_path), None).await;
 
     tokio::spawn(async move {
         let _ = indexer.upsert(&idx_path).await;
@@ -1058,8 +1133,10 @@ async fn discard_failed_upload(state: &AppState, upload_id: &str, tmp: &std::pat
 pub(crate) async fn cancel_upload(
     State(state): State<AppState>,
     Path(upload_id): Path<String>,
+    axum::Extension(caller): axum::Extension<Caller>,
     axum::Extension(principal): axum::Extension<Principal>,
 ) -> Result<Response, AppError> {
+    require_owner(&state, &upload_id, &caller).await?;
     // Waits for an in-flight PATCH, so the answer reflects what it did.
     let lock = upload_lock(&upload_id);
     let _guard = lock.lock().await;
@@ -1067,7 +1144,7 @@ pub(crate) async fn cancel_upload(
     // A file that is already stored cannot be cancelled. Record that instead.
     if !is_completed(&state, &upload_id).await? && moved_target(&state, &upload_id).await.is_some()
     {
-        complete_upload(&state, &upload_id, &principal).await?;
+        complete_upload(&state, &upload_id, &caller, &principal).await?;
         return Err(AppError::Conflict(
             "Upload is already stored and can no longer be cancelled".into(),
         ));

@@ -7,11 +7,15 @@ use std::time::{Duration, Instant};
 use axum::http::StatusCode;
 
 const MAX_LOCKS: usize = 1000;
+/// So that one user cannot use up everyone's locks.
+const MAX_LOCKS_PER_USER: usize = 250;
 pub(super) const MAX_TIMEOUT_SECS: u64 = 3600;
 
 #[derive(Debug, Clone)]
 pub(super) struct Lock {
     pub token: String,
+    /// Who holds it: nobody else can use or release it.
+    pub user_id: i64,
     /// Root-relative; empty for the root.
     pub path: String,
     /// Depth infinity.
@@ -23,9 +27,10 @@ pub(super) struct Lock {
 }
 
 impl Lock {
-    pub fn new(path: String, deep: bool, owner: String, timeout: Duration) -> Self {
+    pub fn new(user_id: i64, path: String, deep: bool, owner: String, timeout: Duration) -> Self {
         Self {
             token: format!("opaquelocktoken:{}", uuid::Uuid::new_v4()),
+            user_id,
             path,
             deep,
             owner,
@@ -35,7 +40,7 @@ impl Lock {
     }
 
     pub fn covers(&self, path: &str) -> bool {
-        self.path == path || (self.deep && is_below(path, &self.path))
+        self.path == path || (self.deep && inherits(path, &self.path))
     }
 }
 
@@ -46,6 +51,19 @@ fn is_below(path: &str, folder: &str) -> bool {
     }
     path.strip_prefix(folder)
         .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Whether a deep lock on `folder` reaches `path`. It stops at reserved
+/// folders: a lock on the first admin's root must not reach other users'
+/// folders, or the shared one, which lie below it on disk.
+fn inherits(path: &str, folder: &str) -> bool {
+    if !is_below(path, folder) {
+        return false;
+    }
+    let rest = &path[folder.len()..];
+    !rest
+        .split('/')
+        .any(crate::services::access::is_reserved_name)
 }
 
 fn parent_of(path: &str) -> &str {
@@ -108,7 +126,8 @@ impl Locks {
         if conflict {
             return Err(StatusCode::LOCKED);
         }
-        if locks.len() >= MAX_LOCKS {
+        let held = locks.iter().filter(|l| l.user_id == lock.user_id).count();
+        if locks.len() >= MAX_LOCKS || held >= MAX_LOCKS_PER_USER {
             return Err(StatusCode::SERVICE_UNAVAILABLE);
         }
         locks.push(lock);
@@ -126,11 +145,22 @@ impl Locks {
         Some(lock.clone())
     }
 
-    /// Releases the lock `token` if it covers `path`.
-    pub fn release(&self, path: &str, token: &str) -> bool {
+    /// The submitted tokens that are this user's own.
+    pub fn owned(&self, mut tokens: Vec<String>, user_id: i64) -> Vec<String> {
+        let locks = self.live();
+        tokens.retain(|token| {
+            locks
+                .iter()
+                .any(|lock| lock.user_id == user_id && &lock.token == token)
+        });
+        tokens
+    }
+
+    /// Releases the user's lock `token` if it covers `path`.
+    pub fn release(&self, path: &str, token: &str, user_id: i64) -> bool {
         let mut locks = self.live();
         let before = locks.len();
-        locks.retain(|lock| lock.token != token || !lock.covers(path));
+        locks.retain(|lock| lock.token != token || lock.user_id != user_id || !lock.covers(path));
         locks.len() < before
     }
 
@@ -208,7 +238,7 @@ mod tests {
     use super::*;
 
     fn lock(path: &str, deep: bool) -> Lock {
-        Lock::new(path.into(), deep, String::new(), Duration::from_secs(60))
+        Lock::new(0, path.into(), deep, String::new(), Duration::from_secs(60))
     }
 
     #[test]

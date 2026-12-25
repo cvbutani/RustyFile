@@ -217,19 +217,10 @@ async fn tus_does_not_snapshot_through_symlink() {
     let outside = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(outside.path(), b"host secret").unwrap();
     std::os::unix::fs::symlink(outside.path(), app.root_dir.path().join("link.txt")).unwrap();
-    let content = b"replacement";
-    let location = create_tus(&app, &token, "link.txt", content).await;
-    let resp = app
-        .client
-        .patch(app.url(&location))
-        .bearer_auth(&token)
-        .header("Upload-Offset", "0")
-        .header("Content-Type", "application/offset+octet-stream")
-        .body(content.to_vec())
-        .send()
-        .await
-        .unwrap();
+    // The access check refuses the upload before it can start.
+    let resp = post_upload(&app, &token, 11, &[("filename", "link.txt")]).await;
     assert_eq!(resp.status(), 403);
+    assert_eq!(std::fs::read(outside.path()).unwrap(), b"host secret");
     let conn = app.db.get().await.unwrap();
     let count: i64 = conn
         .interact(|c| {
@@ -406,10 +397,12 @@ async fn spawn_with_max_file_bytes(max_file_bytes: u64) -> TestApp {
         api_token_expiry_days: 0,
         changes_retention_days: 30,
         trash_retention_days: 30,
+        activity_retention_days: 90,
         max_versions_per_file: 10,
         version_retention_days: 90,
         dav_enabled: false,
         dav_allow_insecure: false,
+        ..Default::default()
     };
 
     let pool = rustyfile::db::create_pool(&config).unwrap();
@@ -438,6 +431,7 @@ async fn spawn_with_max_file_bytes(max_file_bytes: u64) -> TestApp {
         ))),
         media_secret_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         canonical_root,
+        shared_name: "Shared".into(),
         login_limiter: limiter(),
         password_limiter: limiter(),
         account_limiter: limiter(),
@@ -462,6 +456,7 @@ async fn spawn_with_max_file_bytes(max_file_bytes: u64) -> TestApp {
         fs_events: tokio::sync::broadcast::channel(8).0,
     };
 
+    let state_for_test = state.clone();
     let router = rustyfile::api::build_router(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
@@ -481,6 +476,7 @@ async fn spawn_with_max_file_bytes(max_file_bytes: u64) -> TestApp {
         data_dir,
         search_indexer,
         db: pool,
+        state: state_for_test,
     }
 }
 
@@ -696,26 +692,26 @@ async fn tus_result_is_not_private_and_folders_keep_their_mode() {
     let set_mode = |path: &str, mode: u32| {
         std::fs::set_permissions(root.join(path), std::fs::Permissions::from_mode(mode)).unwrap();
     };
-    app.write_file("shared/old.sh", b"old");
-    app.write_file("shared/private.txt", b"old");
-    set_mode("shared", 0o755);
-    set_mode("shared/old.sh", 0o750);
-    set_mode("shared/private.txt", 0o600);
+    app.write_file("team/old.sh", b"old");
+    app.write_file("team/private.txt", b"old");
+    set_mode("team", 0o755);
+    set_mode("team/old.sh", 0o750);
+    set_mode("team/private.txt", 0o600);
 
     for name in ["new.txt", "old.sh", "private.txt"] {
         upload(
             &app,
             &token,
             b"data",
-            &[("filename", name), ("destination", "shared")],
+            &[("filename", name), ("destination", "team")],
         )
         .await;
     }
 
-    assert_eq!(mode("shared/new.txt"), 0o644);
-    assert_eq!(mode("shared/old.sh"), 0o750);
-    assert_eq!(mode("shared/private.txt"), 0o644);
-    assert_eq!(mode("shared"), 0o755);
+    assert_eq!(mode("team/new.txt"), 0o644);
+    assert_eq!(mode("team/old.sh"), 0o750);
+    assert_eq!(mode("team/private.txt"), 0o644);
+    assert_eq!(mode("team"), 0o755);
 }
 
 async fn execute_sql(app: &TestApp, sql: &'static str) {
@@ -768,6 +764,7 @@ fn root_names(app: &TestApp) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(app.root_dir.path())
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name != ".rustyfile_shared")
         .collect();
     names.sort();
     names

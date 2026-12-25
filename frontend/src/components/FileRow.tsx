@@ -7,6 +7,7 @@ import { isExtractableArchive } from '../lib/archive'
 import { downloadHref, rowMenuActions } from '../lib/rowActions'
 import { iconButton, meta } from '../lib/ui'
 import TypeTile from './TypeTile'
+import TagDots from './tags/TagDots'
 import FileActionMenu from './actions/FileActionMenu'
 
 const MENU_ICONS = { select: CheckCircle, download: Download, delete: Trash }
@@ -84,6 +85,7 @@ export default memo(function FileRow({
           </label>
           <TypeTile entry={entry} />
           <span className="truncate text-[16px] font-medium text-ink">{name}</span>
+          <TagDots path={entry.path} />
         </div>
 
         {/* Size */}
@@ -171,7 +173,10 @@ export default memo(function FileRow({
         )}
         <TypeTile entry={entry} />
         <span className="flex-1 min-w-0">
-          <span className="block truncate text-[16px] font-medium text-ink">{name}</span>
+          <span className="flex items-center gap-2">
+            <span className="truncate text-[16px] font-medium text-ink">{name}</span>
+            <TagDots path={entry.path} />
+          </span>
           <span className={`${meta} block truncate`} title={entry.modified}>
             {entry.is_dir ? 'Folder' : formatSize(entry.size)} · {formatDate(entry.modified)}
           </span>

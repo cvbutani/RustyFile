@@ -15,6 +15,9 @@ use crate::error::AppError;
 /// piling up blocked writer connections.
 const DB_POOL_MAX_SIZE: usize = 4;
 
+/// The schema `run_migrations` produces; bump it with each new migration.
+pub const SCHEMA_VERSION: i64 = 19;
+
 pub fn create_pool(config: &AppConfig) -> anyhow::Result<Pool> {
     let db_path = config.db_path();
 
@@ -244,6 +247,47 @@ pub async fn run_migrations(pool: &Pool) -> anyhow::Result<()> {
             conn.execute_batch(include_str!("../../migrations/V14__auth_epoch.sql"))?;
             conn.execute(
                 "INSERT OR REPLACE INTO settings (key, value) VALUES ('schema_version', 14)",
+                [],
+            )?;
+        }
+
+        if current_version < 15 {
+            tracing::info!("Applying migration V15: users and access");
+            conn.execute_batch(include_str!("../../migrations/V15__users_access.sql"))?;
+        }
+
+        if current_version < 16 {
+            tracing::info!("Applying migration V16: activity log");
+            conn.execute_batch(include_str!("../../migrations/V16__activity.sql"))?;
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES ('schema_version', 16)",
+                [],
+            )?;
+        }
+
+        if current_version < 17 {
+            tracing::info!("Applying migration V17: tags");
+            conn.execute_batch(include_str!("../../migrations/V17__tags.sql"))?;
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES ('schema_version', 17)",
+                [],
+            )?;
+        }
+
+        if current_version < 18 {
+            tracing::info!("Applying migration V18: comments");
+            conn.execute_batch(include_str!("../../migrations/V18__comments.sql"))?;
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES ('schema_version', 18)",
+                [],
+            )?;
+        }
+
+        if current_version < 19 {
+            tracing::info!("Applying migration V19: share links");
+            conn.execute_batch(include_str!("../../migrations/V19__shares.sql"))?;
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES ('schema_version', 19)",
                 [],
             )?;
         }

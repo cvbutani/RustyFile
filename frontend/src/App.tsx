@@ -15,6 +15,9 @@ const SettingsPage = lazy(() => import('./pages/SettingsPage'))
 const TrashPage = lazy(() => import('./pages/TrashPage'))
 const FavoritesPage = lazy(() => import('./pages/FavoritesPage'))
 const RecentPage = lazy(() => import('./pages/RecentPage'))
+const ActivityPage = lazy(() => import('./pages/ActivityPage'))
+const SharesPage = lazy(() => import('./pages/SharesPage'))
+const SharePage = lazy(() => import('./pages/SharePage'))
 
 
 function RequireAuth({ children }: { children: React.ReactNode }) {
@@ -36,9 +39,18 @@ export default function App() {
   return (
     <ErrorBoundary>
       <BrowserRouter>
-        <AuthProvider>
-          <AppRoutes />
-        </AuthProvider>
+        <Routes>
+          {/* A share link is opened without an account, outside the session. */}
+          <Route path="/s/:token" element={<Suspense fallback={<LoadingScreen />}><SharePage /></Suspense>} />
+          <Route
+            path="*"
+            element={
+              <AuthProvider>
+                <AppRoutes />
+              </AuthProvider>
+            }
+          />
+        </Routes>
       </BrowserRouter>
     </ErrorBoundary>
   )
@@ -67,6 +79,8 @@ function AppRoutes() {
         <Route path="/trash" element={<Suspense fallback={<LoadingScreen />}><TrashPage /></Suspense>} />
         <Route path="/favorites" element={<Suspense fallback={<LoadingScreen />}><FavoritesPage /></Suspense>} />
         <Route path="/recent" element={<Suspense fallback={<LoadingScreen />}><RecentPage /></Suspense>} />
+        <Route path="/activity" element={<Suspense fallback={<LoadingScreen />}><ActivityPage /></Suspense>} />
+        <Route path="/shares" element={<Suspense fallback={<LoadingScreen />}><SharesPage /></Suspense>} />
         <Route
           path="/stash/*"
           element={

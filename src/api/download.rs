@@ -8,9 +8,14 @@ use tokio_util::io::ReaderStream;
 
 use crate::api::middleware::auth::{authorize_media_request, SignedMediaParams};
 use crate::error::AppError;
+use crate::services::activity::{self, Action};
 use crate::services::file_ops;
 use crate::services::media_sign::normalize_media_path;
 use crate::state::AppState;
+
+/// The same URL names a different file for each user, so a browser has to ask
+/// again before reusing what it holds.
+const DOWNLOAD_CACHE_CONTROL: &str = "private, no-cache";
 
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
@@ -134,10 +139,30 @@ pub(crate) async fn download(
         }),
         _ => None,
     };
-    authorize_media_request(&state, &headers, signed.as_ref()).await?;
+    let (_, caller) = authorize_media_request(&state, &headers, signed.as_ref()).await?;
 
-    let resolved = file_ops::safe_resolve(&state.canonical_root, canonical_path)?;
-    stream_file_response(resolved, &headers, query.inline.unwrap_or(false)).await
+    let resolved = caller
+        .scope
+        .resolve(&state.canonical_root, canonical_path)?;
+    let inline = query.inline.unwrap_or(false);
+    let response = stream_file_response(resolved.path, &headers, inline).await?;
+
+    // Previews and the later ranges of one download are not actions of their own.
+    let starts_here = headers
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map_or(true, |range| range.starts_with("bytes=0-"));
+    if !inline && starts_here && response.status().is_success() {
+        activity::record(
+            &state.db,
+            &caller,
+            Action::Download,
+            Some(&resolved.rel),
+            None,
+        )
+        .await;
+    }
+    Ok(response)
 }
 
 /// Streams a regular file with ETag/Last-Modified conditionals, Range
@@ -269,7 +294,7 @@ async fn serve_full(
         .header(header::CONTENT_LENGTH, file_size)
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CONTENT_DISPOSITION, disposition)
-        .header(header::CACHE_CONTROL, "private")
+        .header(header::CACHE_CONTROL, DOWNLOAD_CACHE_CONTROL)
         .header(header::LAST_MODIFIED, last_modified)
         .header(header::ETAG, etag)
         .header("Content-Security-Policy", "script-src 'none';")
@@ -307,7 +332,7 @@ async fn serve_partial(
         .header(header::CONTENT_RANGE, content_range)
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CONTENT_DISPOSITION, disposition)
-        .header(header::CACHE_CONTROL, "private")
+        .header(header::CACHE_CONTROL, DOWNLOAD_CACHE_CONTROL)
         .header(header::LAST_MODIFIED, last_modified)
         .header(header::ETAG, etag)
         .header("Content-Security-Policy", "script-src 'none';")

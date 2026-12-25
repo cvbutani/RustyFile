@@ -1,6 +1,6 @@
 //! Favorites (starred paths) and the recent-files feed.
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::StatusCode;
 use axum::middleware;
 use axum::routing::{get, put};
@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::api::middleware::auth::require_auth;
 use crate::db;
 use crate::error::AppError;
+use crate::services::access::Caller;
 use crate::services::file_ops;
 use crate::state::AppState;
 
@@ -48,7 +49,7 @@ pub(crate) async fn live_favorites(
     from: &str,
 ) -> Result<Vec<String>, AppError> {
     let paths = db::interact(pool, |conn| {
-        let mut stmt = conn.prepare("SELECT path FROM favorites")?;
+        let mut stmt = conn.prepare("SELECT DISTINCT path FROM favorites")?;
         let paths = stmt
             .query_map([], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -91,21 +92,27 @@ pub(crate) async fn move_favorites(
 )]
 pub(crate) async fn list_favorites(
     State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
 ) -> Result<Json<FavoritesResponse>, AppError> {
-    let paths = db::interact(&state.db, |conn| {
-        let mut stmt = conn.prepare("SELECT path FROM favorites ORDER BY created_at DESC")?;
+    let user_id = caller.user_id;
+    let paths = db::interact(&state.db, move |conn| {
+        let mut stmt =
+            conn.prepare("SELECT path FROM favorites WHERE user_id = ?1 ORDER BY created_at DESC")?;
         let paths = stmt
-            .query_map([], |row| row.get::<_, String>(0))?
+            .query_map(params![user_id], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(paths)
     })
     .await?;
 
-    // Hide favorites whose file was deleted.
+    // Hide favorites whose file was deleted or is no longer the user's to see.
     let mut alive = Vec::with_capacity(paths.len());
     for path in paths {
-        if let Ok(resolved) = file_ops::safe_resolve(&state.canonical_root, &path) {
-            if tokio::fs::symlink_metadata(&resolved).await.is_ok() {
+        let Some(path) = caller.scope.virtual_path(&path) else {
+            continue;
+        };
+        if let Ok(resolved) = caller.scope.resolve(&state.canonical_root, &path) {
+            if tokio::fs::symlink_metadata(&resolved.path).await.is_ok() {
                 alive.push(path);
             }
         }
@@ -128,18 +135,21 @@ pub(crate) async fn list_favorites(
 )]
 pub(crate) async fn add_favorite(
     State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
     Path(path): Path<String>,
 ) -> Result<StatusCode, AppError> {
-    let resolved = file_ops::safe_resolve(&state.canonical_root, &path)?;
-    tokio::fs::symlink_metadata(&resolved)
+    let resolved = caller.scope.resolve(&state.canonical_root, &path)?;
+    tokio::fs::symlink_metadata(&resolved.path)
         .await
         .map_err(|_| AppError::NotFound("Path not found".into()))?;
 
     let now = chrono::Utc::now().timestamp();
+    let user_id = caller.user_id;
+    let path = caller.scope.physical(&path)?;
     db::interact(&state.db, move |conn| {
         conn.execute(
-            "INSERT OR IGNORE INTO favorites (path, created_at) VALUES (?1, ?2)",
-            params![path, now],
+            "INSERT OR IGNORE INTO favorites (user_id, path, created_at) VALUES (?1, ?2, ?3)",
+            params![user_id, path, now],
         )?;
         Ok(())
     })
@@ -161,11 +171,16 @@ pub(crate) async fn add_favorite(
 )]
 pub(crate) async fn remove_favorite(
     State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
     Path(path): Path<String>,
 ) -> Result<StatusCode, AppError> {
-    file_ops::reject_parent_segments(&path)?;
+    let path = caller.scope.physical(&path)?;
+    let user_id = caller.user_id;
     db::interact(&state.db, move |conn| {
-        conn.execute("DELETE FROM favorites WHERE path = ?1", params![path])?;
+        conn.execute(
+            "DELETE FROM favorites WHERE user_id = ?1 AND path = ?2",
+            params![user_id, path],
+        )?;
         Ok(())
     })
     .await?;
@@ -186,6 +201,7 @@ pub(crate) async fn remove_favorite(
 )]
 pub(crate) async fn list_recent(
     State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
     Query(query): Query<RecentQuery>,
 ) -> Result<Json<RecentResponse>, AppError> {
     let limit = query
@@ -193,18 +209,21 @@ pub(crate) async fn list_recent(
         .unwrap_or(DEFAULT_RECENT_LIMIT)
         .clamp(1, MAX_RECENT_LIMIT);
 
+    // Filtered in the query, so that other users' changes do not eat the limit.
+    let (condition, mut values) = caller.scope.sql_condition("c.path");
+    values.push(limit.to_string());
     let entries = db::interact(&state.db, move |conn| {
         // Latest journal row per path, excluding paths whose latest event is
         // a deletion.
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare(&format!(
             "SELECT c.path, c.kind, c.ts FROM changes c \
              JOIN (SELECT path, MAX(id) AS max_id FROM changes GROUP BY path) latest \
                ON latest.max_id = c.id \
-             WHERE c.kind != 'deleted' AND c.path != '' \
-             ORDER BY c.id DESC LIMIT ?1",
-        )?;
+             WHERE c.kind != 'deleted' AND c.path != '' AND {condition} \
+             ORDER BY c.id DESC LIMIT CAST(? AS INTEGER)"
+        ))?;
         let entries = stmt
-            .query_map(params![limit], |row| {
+            .query_map(rusqlite::params_from_iter(values), |row| {
                 Ok(RecentEntry {
                     path: row.get(0)?,
                     kind: row.get(1)?,
@@ -215,6 +234,17 @@ pub(crate) async fn list_recent(
         Ok(entries)
     })
     .await?;
+
+    let entries = entries
+        .into_iter()
+        .filter_map(|mut entry| {
+            entry.path = caller
+                .scope
+                .virtual_path(&entry.path)
+                .filter(|path| !path.is_empty())?;
+            Some(entry)
+        })
+        .collect();
 
     Ok(Json(RecentResponse { entries }))
 }

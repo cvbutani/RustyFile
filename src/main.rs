@@ -8,8 +8,9 @@ use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
 use rustyfile::api;
-use rustyfile::config::AppConfig;
+use rustyfile::config::{AppConfig, CliCommand};
 use rustyfile::db;
+use rustyfile::services::backup;
 use rustyfile::services::search_index::SearchIndex;
 use rustyfile::state::{AppState, SetupGuard};
 
@@ -77,8 +78,12 @@ async fn main() -> anyhow::Result<()> {
     if let Some(code) = rustyfile::services::extract::maybe_run_pdf_worker() {
         std::process::exit(code);
     }
-    let config = AppConfig::load()?;
+    let (config, command) = AppConfig::load()?;
     init_logging(&config);
+
+    if let Some(CliCommand::Restore { snapshot }) = command {
+        return restore(&config, &snapshot);
+    }
 
     tracing::info!("Starting RustyFile v{}", env!("CARGO_PKG_VERSION"));
     config.log_security_warnings();
@@ -96,6 +101,9 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(async move {
         cleanup_orphan_temp_files(&cleanup_root).await;
     });
+
+    // Held until exit, so `restore` cannot swap the database underneath us.
+    let _data_lock = backup::lock_data_dir(std::path::Path::new(&config.data_dir))?;
 
     let pool = db::create_pool(&config)?;
     db::run_migrations(&pool).await?;
@@ -129,6 +137,10 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!(canonical_root = %canonical_root.display(), "Root path canonicalized");
     ensure_outside_root(&canonical_root, &config.data_dir, "data_dir")?;
     ensure_outside_root(&canonical_root, &config.cache_dir, "cache_dir")?;
+
+    let shared_name =
+        rustyfile::services::access::ensure_shared_folder(&pool, &canonical_root).await?;
+    rustyfile::services::access::ensure_home_folders(&pool, &canonical_root).await?;
 
     let login_limiter = rustyfile::state::new_rate_limiter(
         std::num::NonZeroU32::new(LOGIN_LIMITER_BURST).unwrap(),
@@ -215,6 +227,7 @@ async fn main() -> anyhow::Result<()> {
         ))),
         media_secret_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         canonical_root,
+        shared_name,
         login_limiter,
         password_limiter,
         account_limiter,
@@ -268,6 +281,21 @@ async fn main() -> anyhow::Result<()> {
         shutdown_token.clone(),
     );
 
+    // Scheduled database snapshots.
+    tokio::spawn(backup::run_schedule(
+        state.config.clone(),
+        shutdown_token.clone(),
+    ));
+
+    // OCR, when enabled.
+    if let Some(worker) = rustyfile::services::ocr::OcrWorker::from_config(
+        &state.config,
+        state.db.clone(),
+        state.canonical_root.clone(),
+    ) {
+        tokio::spawn(worker.run(shutdown_token.clone()));
+    }
+
     // Delta-sync change journal retention.
     rustyfile::services::change_log::spawn_cleanup_task(
         state.db.clone(),
@@ -281,6 +309,13 @@ async fn main() -> anyhow::Result<()> {
         state.config.data_dir.clone(),
         state.canonical_root.clone(),
         state.config.trash_retention_days,
+        shutdown_token.clone(),
+    );
+
+    // Activity log retention.
+    rustyfile::services::activity::spawn_cleanup_task(
+        state.db.clone(),
+        state.config.activity_retention_days,
         shutdown_token.clone(),
     );
 
@@ -339,6 +374,19 @@ async fn main() -> anyhow::Result<()> {
     .await?;
 
     tracing::info!("Server shut down gracefully");
+    Ok(())
+}
+
+fn restore(config: &AppConfig, snapshot: &str) -> anyhow::Result<()> {
+    let restored = backup::restore(config, snapshot)?;
+    println!("Restored the database from {}", restored.from.display());
+    if let Some(previous) = restored.previous {
+        println!("The replaced database is at {}", previous.display());
+    }
+    println!(
+        "Web sessions were signed out. API tokens and passwords are those of the snapshot: \
+         revoke again any token revoked since then."
+    );
     Ok(())
 }
 

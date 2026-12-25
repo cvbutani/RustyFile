@@ -46,6 +46,7 @@ use crate::api::middleware::auth::{require_auth, require_fresh_principal, Princi
 pub use crate::api::tus::Conflict;
 use crate::api::{check_bulk_len, BULK_BODY_LIMIT_BYTES};
 use crate::error::AppError;
+use crate::services::access::Caller;
 use crate::services::ops::{self, Transferred};
 use crate::state::AppState;
 
@@ -110,12 +111,13 @@ pub struct BulkResponse {
 )]
 pub(crate) async fn copy_items(
     State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
     Extension(principal): Extension<Principal>,
     Json(body): Json<BulkTransferRequest>,
 ) -> Result<Json<BulkResponse>, AppError> {
     require_fresh_principal(&state, &principal).await?;
     check_bulk_len(body.paths.len())?;
-    transfer(state, body, false).await
+    transfer(state, caller, body, false).await
 }
 
 #[utoipa::path(
@@ -135,12 +137,13 @@ pub(crate) async fn copy_items(
 )]
 pub(crate) async fn move_items(
     State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
     Extension(principal): Extension<Principal>,
     Json(body): Json<BulkTransferRequest>,
 ) -> Result<Json<BulkResponse>, AppError> {
     require_fresh_principal(&state, &principal).await?;
     check_bulk_len(body.paths.len())?;
-    transfer(state, body, true).await
+    transfer(state, caller, body, true).await
 }
 
 #[utoipa::path(
@@ -159,6 +162,7 @@ pub(crate) async fn move_items(
 )]
 pub(crate) async fn delete_items(
     State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
     Extension(principal): Extension<Principal>,
     Json(body): Json<BulkDeleteRequest>,
 ) -> Result<Json<BulkResponse>, AppError> {
@@ -167,7 +171,7 @@ pub(crate) async fn delete_items(
     detached(async move {
         let mut results = Vec::with_capacity(body.paths.len());
         for path in body.paths {
-            let outcome = ops::delete_path(&state, &path, body.permanent).await;
+            let outcome = ops::delete_path(&state, &caller, &path, body.permanent).await;
             results.push(item(path, outcome.map(|()| (StatusCode::OK, None))));
         }
         Ok(Json(BulkResponse { results }))
@@ -177,17 +181,18 @@ pub(crate) async fn delete_items(
 
 async fn transfer(
     state: AppState,
+    caller: Caller,
     body: BulkTransferRequest,
     moving: bool,
 ) -> Result<Json<BulkResponse>, AppError> {
-    let folder = ops::destination_folder(&state, &body.destination).await?;
+    let folder = ops::destination_folder(&state, &caller, &body.destination).await?;
     detached(async move {
         let mut results = Vec::with_capacity(body.paths.len());
         for path in body.paths {
             let outcome = if moving {
-                ops::move_into(&state, &path, &folder, body.conflict).await
+                ops::move_into(&state, &caller, &path, &folder, body.conflict).await
             } else {
-                ops::copy_into(&state, &path, &folder, body.conflict).await
+                ops::copy_into(&state, &caller, &path, &folder, body.conflict).await
             };
             let outcome = outcome.map(|Transferred { target, created }| {
                 let status = if created && !moving {

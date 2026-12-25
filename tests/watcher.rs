@@ -31,15 +31,20 @@ fn query(q: &str, scope: SearchScope) -> SearchQuery {
         after: None,
         before: None,
         path: None,
+        tag: None,
         limit: 200,
         offset: 0,
     }
 }
 
+fn owner_scope() -> rustyfile::services::access::Scope {
+    rustyfile::services::access::Scope::new("", "Shared".into())
+}
+
 async fn paths(app: &TestApp, q: &str, scope: SearchScope) -> Vec<String> {
     let results = app
         .search_indexer
-        .search(query(q, scope))
+        .search(query(q, scope), &owner_scope())
         .await
         .expect("search failed");
     let mut paths: Vec<String> = results.results.into_iter().map(|h| h.entry.path).collect();
@@ -177,7 +182,7 @@ async fn large_moved_in_tree_is_searchable() {
         loop {
             let total = app
                 .search_indexer
-                .search(query(q, scope))
+                .search(query(q, scope), &owner_scope())
                 .await
                 .unwrap()
                 .total;
@@ -488,4 +493,96 @@ async fn rename_prefix_handles_non_ascii_names() {
         .unwrap();
     // Checked at once: the watcher saw no filesystem change to repair it.
     assert!(indexed(&app).await.contains(&"summer/note.txt".to_string()));
+}
+
+/// inotify reports reads too; they must not count as changes.
+#[tokio::test]
+async fn reading_a_file_is_not_a_change() {
+    let app = TestApp::spawn().await;
+    app.write_file("a.txt", b"hello");
+    tokio::time::sleep(SETTLE).await;
+
+    async fn latest_change(app: &TestApp) -> i64 {
+        app.db
+            .get()
+            .await
+            .unwrap()
+            .interact(|conn| {
+                conn.query_row("SELECT COALESCE(MAX(id), 0) FROM changes", [], |row| {
+                    row.get(0)
+                })
+            })
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    let before = latest_change(&app).await;
+    std::fs::read(app.root_dir.path().join("a.txt")).unwrap();
+    tokio::time::sleep(SETTLE).await;
+    assert_eq!(latest_change(&app).await, before);
+}
+
+/// A file deleted on disk must not hand its tags and comments to the next file
+/// of the same name.
+#[tokio::test]
+async fn deleting_on_disk_drops_tags_and_comments() {
+    let app = TestApp::spawn().await;
+    let token = app.create_admin().await;
+    app.write_file("a.txt", b"one");
+    // A file created and deleted within one debounce window raises no event.
+    tokio::time::sleep(SETTLE).await;
+    let tag: serde_json::Value = app
+        .client
+        .post(app.url("/api/tags"))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "name": "keep", "color": "#112233" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let tagged = app
+        .client
+        .put(app.url(&format!("/api/tags/{}/files/a.txt", tag["id"])))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert!(tagged.status().is_success());
+    let commented = app
+        .client
+        .post(app.url("/api/comments/files/a.txt"))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "body": "old remark" }))
+        .send()
+        .await
+        .unwrap();
+    assert!(commented.status().is_success());
+
+    async fn rows(app: &TestApp) -> i64 {
+        app.db
+            .get()
+            .await
+            .unwrap()
+            .interact(|conn| {
+                conn.query_row(
+                    "SELECT (SELECT COUNT(*) FROM tagged) + (SELECT COUNT(*) FROM comments)",
+                    [],
+                    |row| row.get(0),
+                )
+            })
+            .await
+            .unwrap()
+            .unwrap()
+    }
+    assert_eq!(rows(&app).await, 2);
+
+    std::fs::remove_file(app.root_dir.path().join("a.txt")).unwrap();
+    let deadline = tokio::time::Instant::now() + INDEX_TIMEOUT;
+    while rows(&app).await != 0 {
+        assert!(tokio::time::Instant::now() < deadline, "still attached");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }

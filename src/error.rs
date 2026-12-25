@@ -43,6 +43,9 @@ pub enum AppError {
     #[error("Not implemented")]
     NotImplemented,
 
+    #[error("Storage quota exceeded")]
+    QuotaExceeded,
+
     #[error("Internal error: {0}")]
     Internal(String),
 
@@ -102,6 +105,7 @@ impl From<std::sync::Arc<Self>> for AppError {
                 Self::ChecksumMismatch => Self::ChecksumMismatch,
                 Self::SetupRequired => Self::SetupRequired,
                 Self::SetupExpired => Self::SetupExpired,
+                Self::QuotaExceeded => Self::QuotaExceeded,
                 Self::TooManyRequests(msg) => Self::TooManyRequests(msg.clone()),
                 other => Self::Internal(other.to_string()),
             },
@@ -153,6 +157,10 @@ impl AppError {
     pub(crate) fn into_parts(self) -> (StatusCode, String) {
         match self {
             Self::NotImplemented => (StatusCode::NOT_IMPLEMENTED, "Not implemented".into()),
+            Self::QuotaExceeded => (
+                StatusCode::INSUFFICIENT_STORAGE,
+                "Storage quota exceeded".into(),
+            ),
             Self::NotFound(msg) => (StatusCode::NOT_FOUND, msg),
             Self::Unauthorized(msg) => (StatusCode::UNAUTHORIZED, msg),
             Self::Forbidden(msg) => (StatusCode::FORBIDDEN, msg),

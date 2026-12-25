@@ -7,6 +7,7 @@ use deadpool_sqlite::Pool;
 use rusqlite::{params, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
+use crate::services::access::Scope;
 use crate::services::file_ops::FileEntry;
 
 #[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
@@ -324,6 +325,8 @@ pub struct SearchQuery {
     pub after: Option<String>,
     pub before: Option<String>,
     pub path: Option<String>,
+    /// Only items carrying this tag id.
+    pub tag: Option<i64>,
     #[serde(default = "default_limit")]
     pub limit: u32,
     #[serde(default)]
@@ -350,7 +353,9 @@ pub struct SearchResults {
 
 #[async_trait::async_trait]
 pub trait SearchIndex: Send + Sync {
-    async fn search(&self, query: SearchQuery) -> anyhow::Result<SearchResults>;
+    /// Matches among the files `access` may see, with paths as that user
+    /// spells them.
+    async fn search(&self, query: SearchQuery, access: &Scope) -> anyhow::Result<SearchResults>;
     async fn full_reindex(&self) -> anyhow::Result<()>;
     async fn upsert(&self, rel_path: &str) -> anyhow::Result<()>;
     async fn remove(&self, rel_path: &str) -> anyhow::Result<()>;
@@ -775,7 +780,12 @@ impl SearchIndex for SearchIndexer {
         Ok(())
     }
 
-    async fn search(&self, query: SearchQuery) -> anyhow::Result<SearchResults> {
+    async fn search(&self, query: SearchQuery, access: &Scope) -> anyhow::Result<SearchResults> {
+        let access = access.clone();
+        let path_prefix = match &query.path {
+            Some(path) => Some(access.physical(path)?).filter(|p| !p.is_empty()),
+            None => None,
+        };
         let limit = query.limit.min(200);
         let offset = query.offset;
         let q_text = query.q.clone();
@@ -877,6 +887,15 @@ impl SearchIndex for SearchIndexer {
                 }
             }
 
+            if let Some(tag) = query.tag {
+                conditions.push(format!(
+                    "fi.path IN (SELECT path FROM tagged \
+                     WHERE trash_id = 0 AND tag_id = ?{next_param})"
+                ));
+                param_values.push(Box::new(tag));
+                next_param += 1;
+            }
+
             if let Some(min) = query.min_size {
                 conditions.push(format!("size >= ?{next_param}"));
                 param_values.push(Box::new(min as i64));
@@ -901,7 +920,23 @@ impl SearchIndex for SearchIndexer {
                 next_param += 1;
             }
 
-            if let Some(ref path_scope) = query.path {
+            // Only what this user may see, counted and paged as such.
+            let (condition, values) = access.sql_condition("fi.path");
+            let mut numbered = String::new();
+            for (index, part) in condition.split('?').enumerate() {
+                if index > 0 {
+                    numbered.push('?');
+                    numbered.push_str(&next_param.to_string());
+                    next_param += 1;
+                }
+                numbered.push_str(part);
+            }
+            conditions.push(numbered);
+            for value in values {
+                param_values.push(Box::new(value));
+            }
+
+            if let Some(ref path_scope) = path_prefix {
                 conditions.push(format!("fi.path LIKE ?{next_param} ESCAPE '\\'"));
                 param_values.push(Box::new(format!("{}/%", escape_like(path_scope))));
                 next_param += 1;
@@ -989,7 +1024,10 @@ impl SearchIndex for SearchIndexer {
                 },
             )?;
 
-            let results: Vec<SearchHit> = rows.collect::<Result<Vec<_>, _>>()?;
+            let mut results: Vec<SearchHit> = rows.collect::<Result<Vec<_>, _>>()?;
+            // Stored paths become the user's own spelling; the query above has
+            // already left out what they may not see.
+            results.retain_mut(|hit| access.present(&mut hit.entry));
 
             Ok(SearchResults {
                 results,

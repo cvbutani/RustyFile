@@ -1,8 +1,12 @@
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::sync::Semaphore;
+
+use crate::services::transcoder::{ffmpeg_path, INPUT_RESTRICTIONS};
 
 const HASH_PREFIX_LEN: usize = 24;
 
@@ -10,6 +14,12 @@ const HASH_PREFIX_LEN: usize = 24;
 // enormous pixel buffers).
 const MAX_SOURCE_DIMENSION: u32 = 16_384;
 const MAX_DECODE_ALLOC_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Time for probing and grabbing one video frame. Kept below the request
+/// timeout so a slow file is answered with an error rather than cut off.
+const VIDEO_TIMEOUT: Duration = Duration::from_secs(20);
+/// How far into a video the frame is taken; the first frames are often black.
+const VIDEO_SEEK_FRACTION: f64 = 0.1;
 
 #[async_trait::async_trait]
 pub trait ThumbnailGenerator: Send + Sync {
@@ -84,6 +94,17 @@ impl ThumbnailGenerator for ThumbWorker {
 
         // Double-check after acquiring permit
         if tokio::fs::try_exists(&cached_path).await.unwrap_or(false) {
+            return Ok(cached_path);
+        }
+
+        if is_video(source) {
+            let jpeg = tokio::time::timeout(VIDEO_TIMEOUT, grab_video_frame(source, max_dim))
+                .await
+                .map_err(|_| ThumbnailError::GenerationFailed)??;
+            let out_path = cached_path.clone();
+            tokio::task::spawn_blocking(move || write_thumbnail(&out_path, &jpeg))
+                .await
+                .map_err(|_| ThumbnailError::GenerationFailed)??;
             return Ok(cached_path);
         }
 
@@ -162,6 +183,10 @@ fn generate_image_thumbnail(
         .write_to(&mut buf, image::ImageFormat::Jpeg)
         .map_err(|_| ThumbnailError::GenerationFailed)?;
 
+    write_thumbnail(output, &buf.into_inner())
+}
+
+fn write_thumbnail(output: &Path, jpeg: &[u8]) -> Result<(), ThumbnailError> {
     let parent = output.parent().ok_or(ThumbnailError::GenerationFailed)?;
     std::fs::create_dir_all(parent).ok();
     #[cfg(unix)]
@@ -186,7 +211,7 @@ fn generate_image_thumbnail(
         let mut file = opts
             .open(&tmp_path)
             .map_err(|_| ThumbnailError::GenerationFailed)?;
-        file.write_all(&buf.into_inner())
+        file.write_all(jpeg)
             .map_err(|_| ThumbnailError::GenerationFailed)?;
         file.sync_all().ok();
     }
@@ -196,6 +221,92 @@ fn generate_image_thumbnail(
     }
 
     Ok(())
+}
+
+fn is_video(source: &Path) -> bool {
+    mime_guess::from_path(source)
+        .first()
+        .is_some_and(|mime| mime.type_() == mime_guess::mime::VIDEO)
+}
+
+/// Runs a media tool and returns what it wrote to stdout. The child is killed
+/// if this future is dropped, which is how the time limit stops it.
+async fn run_media_tool(mut cmd: tokio::process::Command) -> Result<Vec<u8>, ThumbnailError> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let output = cmd.output().await.map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            ThumbnailError::Unavailable
+        } else {
+            ThumbnailError::GenerationFailed
+        }
+    })?;
+    if !output.status.success() {
+        return Err(ThumbnailError::GenerationFailed);
+    }
+    Ok(output.stdout)
+}
+
+/// Duration in seconds, or `None` when the container does not state one.
+async fn probe_duration(source: &Path) -> Result<Option<f64>, ThumbnailError> {
+    let mut cmd = tokio::process::Command::new("ffprobe");
+    cmd.args([
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "default=noprint_wrappers=1:nokey=1",
+    ])
+    .args(INPUT_RESTRICTIONS)
+    .arg(ffmpeg_path(source).as_os_str());
+    let stdout = run_media_tool(cmd).await?;
+    Ok(String::from_utf8_lossy(&stdout)
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|d| d.is_finite() && *d > 0.0))
+}
+
+/// One JPEG frame from `source`, scaled down to fit `max_dim`.
+async fn grab_video_frame(source: &Path, max_dim: u32) -> Result<Vec<u8>, ThumbnailError> {
+    let seek = probe_duration(source)
+        .await?
+        .map_or(0.0, |d| d * VIDEO_SEEK_FRACTION);
+    let scale = format!(
+        "scale='min({max_dim},iw)':'min({max_dim},ih)':force_original_aspect_ratio=decrease"
+    );
+    // A very short clip may have no frame after the seek point.
+    let mut positions = vec![seek];
+    if seek > 0.0 {
+        positions.push(0.0);
+    }
+    for position in positions {
+        let mut cmd = tokio::process::Command::new("ffmpeg");
+        cmd.args(["-v", "error", "-ss", &format!("{position:.3}")])
+            .args(INPUT_RESTRICTIONS)
+            .arg("-i")
+            .arg(ffmpeg_path(source).as_os_str())
+            // `V` skips cover art, which is stored as a video stream.
+            .args(["-map", "0:V:0", "-frames:v", "1", "-vf", &scale])
+            .args([
+                "-pix_fmt",
+                "yuvj420p",
+                "-c:v",
+                "mjpeg",
+                "-f",
+                "image2pipe",
+                "pipe:1",
+            ]);
+        match run_media_tool(cmd).await {
+            Ok(jpeg) if !jpeg.is_empty() => return Ok(jpeg),
+            Err(ThumbnailError::Unavailable) => return Err(ThumbnailError::Unavailable),
+            _ => {}
+        }
+    }
+    Err(ThumbnailError::GenerationFailed)
 }
 
 /// Periodically cleans up stale thumbnail cache files.

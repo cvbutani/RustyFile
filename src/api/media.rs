@@ -4,10 +4,10 @@ use axum::{middleware, Json, Router};
 use serde::{Deserialize, Serialize};
 
 use crate::api::middleware::auth::{require_auth, require_fresh_principal, Principal};
-use crate::db::user_repo;
 use crate::error::AppError;
+use crate::services::access::Caller;
 use crate::services::media_sign::{
-    build_signed_download_url, clamp_ttl, normalize_media_path, now_unix, sign_media_path,
+    build_signed_download_url, clamp_ttl, normalize_media_path, now_unix, sign_for_user,
 };
 use crate::state::AppState;
 
@@ -45,14 +45,15 @@ pub(crate) struct SignMediaResponse {
 pub(crate) async fn sign_media(
     State(state): State<AppState>,
     Query(query): Query<SignMediaQuery>,
-    Extension(_user): Extension<user_repo::User>,
+    Extension(caller): Extension<Caller>,
     Extension(principal): Extension<Principal>,
 ) -> Result<Json<SignMediaResponse>, AppError> {
     let path = normalize_media_path(&query.path);
     if path.is_empty() {
         return Err(AppError::BadRequest("path must not be empty".into()));
     }
-    crate::services::file_ops::reject_parent_segments(path)?;
+    // Access is checked again when the URL is used; this only fails early.
+    caller.scope.physical(path)?;
 
     let now = now_unix();
     let mut ttl = clamp_ttl(query.ttl_secs);
@@ -62,7 +63,7 @@ pub(crate) async fn sign_media(
     }
     let secret = state.media_secret_bytes();
     require_fresh_principal(&state, &principal).await?;
-    let (expires_at, sig) = sign_media_path(&secret, path, now, ttl);
+    let (expires_at, sig) = sign_for_user(&secret, caller.user_id, path, now, ttl);
 
     Ok(Json(SignMediaResponse {
         url: build_signed_download_url(path, expires_at, &sig),

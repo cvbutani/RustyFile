@@ -8,6 +8,7 @@ use serde::Serialize;
 
 use crate::db;
 use crate::error::AppError;
+use crate::services::access::USERS_DIR;
 
 #[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct User {
@@ -20,7 +21,16 @@ pub struct User {
     pub updated_at: String,
     #[serde(skip)]
     pub auth_epoch: i64,
+    /// Private folder relative to the storage root; empty for the first admin.
+    #[serde(skip)]
+    pub home: String,
+    pub disabled: bool,
+    /// Largest size of the private folder; `null` is unlimited.
+    pub quota_bytes: Option<u64>,
 }
+
+const USER_COLUMNS: &str = "id, username, password_hash, role, created_at, updated_at, \
+                            auth_epoch, home, disabled, quota_bytes";
 
 fn row_to_user(row: &rusqlite::Row) -> rusqlite::Result<User> {
     Ok(User {
@@ -31,6 +41,15 @@ fn row_to_user(row: &rusqlite::Row) -> rusqlite::Result<User> {
         created_at: row.get(4)?,
         updated_at: row.get(5)?,
         auth_epoch: row.get(6)?,
+        // Never the root by accident: a row without a folder gets an empty one.
+        home: match row.get::<_, Option<String>>(7)? {
+            Some(home) => home,
+            None => format!("{}/id-{}", USERS_DIR, row.get::<_, i64>(0)?),
+        },
+        disabled: row.get(8)?,
+        quota_bytes: row
+            .get::<_, Option<i64>>(9)?
+            .map(|bytes| bytes.max(0) as u64),
     })
 }
 
@@ -55,27 +74,37 @@ pub(crate) fn hash_password(password: &str) -> Result<String, AppError> {
     Ok(hash.to_string())
 }
 
+/// A folder name no account has had, so that a new user never inherits the
+/// files of a deleted one.
+pub(crate) fn new_home() -> String {
+    format!("{USERS_DIR}/{}", uuid::Uuid::new_v4().simple())
+}
+
 pub(crate) async fn create_user(
     pool: &Pool,
     username: &str,
     password_hash: &str,
     role: &str,
+    home: &str,
+    quota_bytes: Option<u64>,
 ) -> Result<User, AppError> {
     let username = username.to_string();
     let password_hash = password_hash.to_string();
     let role = role.to_string();
+    let home = home.to_string();
+    let quota = quota_bytes.map(|bytes| bytes.min(i64::MAX as u64) as i64);
 
     db::interact(pool, move |conn| {
         conn.execute(
-            "INSERT INTO users (username, password_hash, role) VALUES (?1, ?2, ?3)",
-            rusqlite::params![username, password_hash, role],
+            "INSERT INTO users (username, password_hash, role, home, quota_bytes) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![username, password_hash, role, home, quota],
         )?;
 
         let id = conn.last_insert_rowid();
 
         conn.query_row(
-            "SELECT id, username, password_hash, role, created_at, updated_at, auth_epoch \
-             FROM users WHERE id = ?1",
+            &format!("SELECT {USER_COLUMNS} FROM users WHERE id = ?1"),
             rusqlite::params![id],
             row_to_user,
         )
@@ -91,8 +120,7 @@ pub(crate) async fn find_by_username(
 
     db::interact(pool, move |conn| {
         let result = conn.query_row(
-            "SELECT id, username, password_hash, role, created_at, updated_at, auth_epoch \
-             FROM users WHERE username = ?1",
+            &format!("SELECT {USER_COLUMNS} FROM users WHERE username = ?1"),
             rusqlite::params![username],
             row_to_user,
         );
@@ -109,8 +137,7 @@ pub(crate) async fn find_by_username(
 pub(crate) async fn find_by_id(pool: &Pool, user_id: i64) -> Result<Option<User>, AppError> {
     db::interact(pool, move |conn| {
         let result = conn.query_row(
-            "SELECT id, username, password_hash, role, created_at, updated_at, auth_epoch \
-             FROM users WHERE id = ?1",
+            &format!("SELECT {USER_COLUMNS} FROM users WHERE id = ?1"),
             rusqlite::params![user_id],
             row_to_user,
         );
@@ -120,6 +147,114 @@ pub(crate) async fn find_by_id(pool: &Pool, user_id: i64) -> Result<Option<User>
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             Err(e) => Err(e),
         }
+    })
+    .await
+}
+
+pub(crate) async fn list(pool: &Pool) -> Result<Vec<User>, AppError> {
+    db::interact(pool, |conn| {
+        let mut stmt = conn.prepare(&format!("SELECT {USER_COLUMNS} FROM users ORDER BY id"))?;
+        let users = stmt
+            .query_map([], row_to_user)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(users)
+    })
+    .await
+}
+
+/// What an administrator may change. `None` leaves a value as it is.
+#[derive(Debug, Default)]
+pub(crate) struct UserUpdate {
+    pub role: Option<String>,
+    pub disabled: Option<bool>,
+    /// `Some(None)` removes the quota.
+    pub quota_bytes: Option<Option<u64>>,
+    pub password_hash: Option<String>,
+}
+
+/// Applies an update. A new password or disabling the account also ends its
+/// sessions and API tokens, in the same transaction.
+pub(crate) async fn update(pool: &Pool, user_id: i64, update: UserUpdate) -> Result<(), AppError> {
+    let now = chrono::Utc::now().timestamp();
+    db::interact(pool, move |conn| {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(role) = &update.role {
+            tx.execute(
+                "UPDATE users SET role = ?1 WHERE id = ?2",
+                rusqlite::params![role, user_id],
+            )?;
+        }
+        if let Some(disabled) = update.disabled {
+            tx.execute(
+                "UPDATE users SET disabled = ?1 WHERE id = ?2",
+                rusqlite::params![disabled, user_id],
+            )?;
+        }
+        if let Some(quota) = update.quota_bytes {
+            tx.execute(
+                "UPDATE users SET quota_bytes = ?1 WHERE id = ?2",
+                rusqlite::params![quota.map(|b| b.min(i64::MAX as u64) as i64), user_id],
+            )?;
+        }
+        if let Some(hash) = &update.password_hash {
+            tx.execute(
+                "UPDATE users SET password_hash = ?1 WHERE id = ?2",
+                rusqlite::params![hash, user_id],
+            )?;
+        }
+        if update.password_hash.is_some() || update.disabled == Some(true) {
+            tx.execute(
+                "UPDATE users SET auth_epoch = auth_epoch + 1 WHERE id = ?1",
+                rusqlite::params![user_id],
+            )?;
+            tx.execute(
+                "UPDATE sessions SET revoked_at = ?1 WHERE user_id = ?2 AND revoked_at IS NULL",
+                rusqlite::params![now, user_id],
+            )?;
+            tx.execute(
+                "DELETE FROM api_tokens WHERE user_id = ?1",
+                rusqlite::params![user_id],
+            )?;
+        }
+        tx.commit()
+    })
+    .await
+}
+
+/// Removes an account and everything that belongs to it in the database,
+/// except the activity log.
+pub(crate) async fn delete(pool: &Pool, user_id: i64) -> Result<(), AppError> {
+    db::interact(pool, move |conn| {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for table in [
+            "sessions",
+            "api_tokens",
+            "user_2fa",
+            "recovery_codes",
+            "totp_state",
+            "favorites",
+        ] {
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE user_id = ?1"),
+                rusqlite::params![user_id],
+            )?;
+        }
+        tx.execute(
+            "DELETE FROM uploads WHERE created_by = ?1",
+            rusqlite::params![user_id],
+        )?;
+        // Comments and tags outlive their author, whose id must not carry over.
+        for (table, column) in [("comments", "user_id"), ("tags", "created_by")] {
+            tx.execute(
+                &format!("UPDATE {table} SET {column} = 0 WHERE {column} = ?1"),
+                rusqlite::params![user_id],
+            )?;
+        }
+        tx.execute(
+            "DELETE FROM users WHERE id = ?1",
+            rusqlite::params![user_id],
+        )?;
+        tx.commit()
     })
     .await
 }

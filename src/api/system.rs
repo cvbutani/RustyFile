@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use axum::extract::State;
+use axum::extract::{Extension, State};
 use axum::middleware;
 use axum::routing::get;
 use axum::{Json, Router};
@@ -13,6 +13,7 @@ use serde::Serialize;
 use crate::api::middleware::auth::require_auth;
 use crate::db;
 use crate::error::AppError;
+use crate::services::access::{self, Caller};
 use crate::state::AppState;
 
 /// Space on the filesystem holding the served root. Both fields are omitted
@@ -49,8 +50,9 @@ struct TreeStats {
     bytes: u64,
 }
 
-/// Recursively sums a directory tree. Unreadable entries are skipped.
-fn walk_tree(root: &Path) -> TreeStats {
+/// Recursively sums a directory tree. Unreadable entries are skipped, and with
+/// `visible_only` so are other users' folders and temporary files.
+fn walk_tree(root: &Path, visible_only: bool) -> TreeStats {
     let mut stats = TreeStats::default();
     let mut stack = vec![root.to_path_buf()];
 
@@ -59,11 +61,17 @@ fn walk_tree(root: &Path) -> TreeStats {
             continue;
         };
         for entry in entries.flatten() {
+            if visible_only && access::is_reserved_name(&entry.file_name().to_string_lossy()) {
+                continue;
+            }
             let Ok(metadata) = entry.metadata() else {
                 continue;
             };
             if metadata.is_dir() {
-                stats.directories += 1;
+                // The folders that hold the server's layout are not the user's.
+                if !access::is_reserved_name(&entry.file_name().to_string_lossy()) {
+                    stats.directories += 1;
+                }
                 stack.push(entry.path());
             } else if metadata.is_file() {
                 stats.files += 1;
@@ -105,8 +113,26 @@ async fn read_disk_space(root: Arc<PathBuf>) -> Result<DiskSpace, AppError> {
         (status = 401, body = crate::api::openapi::ErrorBody),
     )
 )]
-pub(crate) async fn disk_space(State(state): State<AppState>) -> Result<Json<DiskSpace>, AppError> {
-    Ok(Json(read_disk_space(state.canonical_root.clone()).await?))
+pub(crate) async fn disk_space(
+    State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
+) -> Result<Json<DiskSpace>, AppError> {
+    Ok(Json(space_of(&state, &caller).await?))
+}
+
+/// The space as this user has it: their quota if they have one.
+async fn space_of(state: &AppState, caller: &Caller) -> Result<DiskSpace, AppError> {
+    let disk = read_disk_space(state.canonical_root.clone()).await?;
+    let home = caller.scope.home();
+    Ok(
+        match caller.quota_left(&state.canonical_root, home).await? {
+            Some(left) => DiskSpace {
+                disk_total_bytes: caller.quota_bytes,
+                disk_free_bytes: Some(disk.disk_free_bytes.map_or(left, |free| free.min(left))),
+            },
+            None => disk,
+        },
+    )
 }
 
 #[utoipa::path(
@@ -121,7 +147,12 @@ pub(crate) async fn disk_space(State(state): State<AppState>) -> Result<Json<Dis
 )]
 pub(crate) async fn system_stats(
     State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
 ) -> Result<Json<SystemStats>, AppError> {
+    // Totals over everyone's files are the administrator's business.
+    if !caller.is_admin {
+        return Ok(Json(own_stats(&state, &caller).await?));
+    }
     let trash_entries = db::interact(&state.db, |conn| {
         conn.query_row("SELECT COUNT(*) FROM trash", [], |row| row.get::<_, i64>(0))
     })
@@ -141,10 +172,10 @@ pub(crate) async fn system_stats(
     let (root_stats, trash_stats, versions_stats, thumbs_stats, db_bytes) =
         tokio::task::spawn_blocking(move || {
             (
-                walk_tree(&root),
-                walk_tree(&data_dir.join("trash")),
-                walk_tree(&data_dir.join("versions")),
-                walk_tree(&cache_dir.join("thumbs")),
+                walk_tree(&root, false),
+                walk_tree(&data_dir.join("trash"), false),
+                walk_tree(&data_dir.join("versions"), false),
+                walk_tree(&cache_dir.join("thumbs"), false),
                 std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0),
             )
         })
@@ -165,6 +196,47 @@ pub(crate) async fn system_stats(
         thumbnails_bytes: thumbs_stats.bytes,
         db_bytes,
     }))
+}
+
+/// Counts over the folders one user can see. Server internals are left at 0.
+async fn own_stats(state: &AppState, caller: &Caller) -> Result<SystemStats, AppError> {
+    let (in_trash, trash_values) = caller.scope.sql_condition("original_path");
+    let (in_versions, version_values) = caller.scope.sql_condition("path");
+    let (trash_entries, trash_bytes, version_entries) = db::interact(&state.db, move |conn| {
+        let (entries, bytes) = conn.query_row(
+            &format!("SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM trash WHERE {in_trash}"),
+            rusqlite::params_from_iter(trash_values),
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+        )?;
+        let versions = conn.query_row(
+            &format!("SELECT COUNT(*) FROM file_versions WHERE {in_versions}"),
+            rusqlite::params_from_iter(version_values),
+            |row| row.get::<_, i64>(0),
+        )?;
+        Ok((entries, bytes, versions))
+    })
+    .await?;
+
+    let folders = [
+        state.canonical_root.join(caller.scope.home()),
+        state.canonical_root.join(access::SHARED_DIR),
+    ];
+    let trees = tokio::task::spawn_blocking(move || folders.map(|folder| walk_tree(&folder, true)))
+        .await
+        .map_err(|e| AppError::Internal(format!("stats task failed: {e}")))?;
+
+    Ok(SystemStats {
+        disk: space_of(state, caller).await?,
+        files: trees.iter().map(|t| t.files).sum(),
+        directories: trees.iter().map(|t| t.directories).sum(),
+        total_bytes: trees.iter().map(|t| t.bytes).sum(),
+        trash_entries: trash_entries as u64,
+        trash_bytes: trash_bytes as u64,
+        version_entries: version_entries as u64,
+        versions_bytes: 0,
+        thumbnails_bytes: 0,
+        db_bytes: 0,
+    })
 }
 
 pub fn routes(state: AppState) -> Router<AppState> {

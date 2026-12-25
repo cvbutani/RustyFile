@@ -181,6 +181,10 @@ fn zip_dir_recursive<W: Write + std::io::Seek>(
         }
 
         let name = entry.file_name().to_string_lossy().into_owned();
+        // Other users' folders, the shared folder and temporary files.
+        if crate::services::access::is_reserved_name(&name) {
+            continue;
+        }
         let entry_name = format!("{prefix}/{name}");
 
         if file_type.is_dir() {
@@ -245,6 +249,7 @@ fn sanitize_entry_path(name: &str) -> Result<Option<PathBuf>, AppError> {
 /// or device paths (trailing spaces/dots, colons, reserved device names).
 fn is_safe_component(segment: &str) -> bool {
     if segment.is_empty()
+        || crate::services::access::is_reserved_name(segment)
         || segment.contains(':')
         || segment.ends_with(' ')
         || segment.ends_with('.')
@@ -308,6 +313,7 @@ pub(crate) fn extract_archive(
     archive_path: &Path,
     dest: &Path,
     blocked_extensions: &HashSet<String>,
+    limits: &ExtractLimits,
 ) -> Result<ExtractReport, AppError> {
     let dest_preexisted = dest.symlink_metadata().is_ok();
     create_private_dir(dest).map_err(AppError::Io)?;
@@ -319,11 +325,15 @@ pub(crate) fn extract_archive(
     create_private_dir(&staging).map_err(AppError::Io)?;
 
     let result = match format {
-        ArchiveFormat::Zip => extract_zip_into(archive_path, &staging, blocked_extensions),
-        ArchiveFormat::TarGz => extract_tar_gz_into(archive_path, &staging, blocked_extensions),
+        ArchiveFormat::Zip => {
+            extract_zip_into(archive_path, &staging, blocked_extensions, limits.max_total)
+        }
+        ArchiveFormat::TarGz => {
+            extract_tar_gz_into(archive_path, &staging, blocked_extensions, limits.max_total)
+        }
     }
     .and_then(|entries| {
-        promote_staged(&staging, dest)?;
+        promote_staged(&staging, dest, limits.hidden_name.as_deref())?;
         Ok(ExtractReport { entries })
     });
 
@@ -344,7 +354,7 @@ pub(crate) fn extract_archive(
 
 /// Moves staged top-level items into `dest`, failing on the first conflict
 /// before anything is moved.
-fn promote_staged(staging: &Path, dest: &Path) -> Result<(), AppError> {
+fn promote_staged(staging: &Path, dest: &Path, hidden_name: Option<&str>) -> Result<(), AppError> {
     let staged: Vec<_> = std::fs::read_dir(staging)
         .map_err(AppError::Io)?
         .filter_map(|e| e.ok())
@@ -352,7 +362,13 @@ fn promote_staged(staging: &Path, dest: &Path) -> Result<(), AppError> {
 
     for entry in &staged {
         let target = dest.join(entry.file_name());
-        if target.symlink_metadata().is_ok() {
+        let hidden = hidden_name.is_some_and(|name| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(name)
+        });
+        if hidden || target.symlink_metadata().is_ok() {
             return Err(AppError::Conflict(format!(
                 "Destination already contains '{}'",
                 entry.file_name().to_string_lossy()
@@ -366,6 +382,16 @@ fn promote_staged(staging: &Path, dest: &Path) -> Result<(), AppError> {
     }
 
     Ok(())
+}
+
+/// What one extraction must additionally respect.
+#[derive(Debug, Default)]
+pub(crate) struct ExtractLimits {
+    /// A top-level name that counts as taken, because an entry with it would
+    /// be hidden behind the shared folder.
+    pub hidden_name: Option<String>,
+    /// Most bytes to write, when a quota applies.
+    pub max_total: Option<u64>,
 }
 
 /// Tracks the running uncompressed total across all entries.
@@ -385,6 +411,11 @@ impl ExtractBudget {
             total: 0,
             max_total,
         }
+    }
+
+    fn capped(mut self, max_total: Option<u64>) -> Self {
+        self.max_total = max_total.map_or(self.max_total, |cap| self.max_total.min(cap));
+        self
     }
 
     /// Copies one entry's bytes to `out`, enforcing per-entry and total caps
@@ -548,6 +579,7 @@ fn extract_zip_into(
     archive_path: &Path,
     staging: &Path,
     blocked_extensions: &HashSet<String>,
+    max_total: Option<u64>,
 ) -> Result<usize, AppError> {
     preflight_zip(archive_path)?;
     let file = File::open(archive_path).map_err(AppError::Io)?;
@@ -557,7 +589,7 @@ fn extract_zip_into(
         return Err(entry_count_error());
     }
 
-    let mut budget = ExtractBudget::new(staging);
+    let mut budget = ExtractBudget::new(staging).capped(max_total);
     let mut written = 0usize;
 
     for index in 0..archive.len() {
@@ -592,12 +624,13 @@ fn extract_tar_gz_into(
     archive_path: &Path,
     staging: &Path,
     blocked_extensions: &HashSet<String>,
+    max_total: Option<u64>,
 ) -> Result<usize, AppError> {
     let file = File::open(archive_path).map_err(AppError::Io)?;
     let decoder = flate2::read::GzDecoder::new(BufReader::new(file));
     let mut archive = tar::Archive::new(decoder);
 
-    let mut budget = ExtractBudget::new(staging);
+    let mut budget = ExtractBudget::new(staging).capped(max_total);
     let mut written = 0usize;
     let mut seen = 0usize;
 

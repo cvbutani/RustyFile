@@ -4,12 +4,13 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
-use notify::event::{EventKind, ModifyKind};
+use notify::event::{AccessKind, AccessMode, EventKind, ModifyKind, RenameMode};
 use notify::{RecommendedWatcher, RecursiveMode};
 use notify_debouncer_full::{new_debouncer_opt, DebouncedEvent, RecommendedCache};
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
+use crate::services::annotations;
 use crate::services::change_log::{self, ChangeKind};
 use crate::services::search_index::{is_reserved, SearchIndex, SearchIndexer};
 use crate::state::AppState;
@@ -54,6 +55,24 @@ async fn update_index(
             Ok(false) => {}
             Err(e) => tracing::warn!("Search index update failed for {}: {e:#}", path.display()),
         }
+    }
+}
+
+async fn move_shares(
+    db: &deadpool_sqlite::Pool,
+    root: &std::path::Path,
+    from: &std::path::Path,
+    to: &std::path::Path,
+) {
+    // Something new at the old name (an editor's backup rename) keeps them.
+    if from.exists() || !to.exists() {
+        return;
+    }
+    let (Ok(from), Ok(to)) = (from.strip_prefix(root), to.strip_prefix(root)) else {
+        return;
+    };
+    if !is_reserved(from) && !is_reserved(to) {
+        crate::services::shares::move_under(db, &event_path(from), &event_path(to)).await;
     }
 }
 
@@ -122,13 +141,51 @@ pub fn spawn(state: &AppState, shutdown: CancellationToken) {
                     // Paths touched in this batch, for the change journal.
                     let mut changed_paths: HashSet<String> = HashSet::new();
                     let mut index_paths: BTreeMap<PathBuf, bool> = BTreeMap::new();
+                    // Renames seen as such, so that tags and comments follow
+                    // items moved outside the server.
+                    let mut renames: Vec<(String, String)> = Vec::new();
                     for event in events {
+                        if let (
+                            EventKind::Modify(ModifyKind::Name(RenameMode::Both)),
+                            [from, to],
+                        ) = (event.kind, event.paths.as_slice())
+                        {
+                            // A file swapped out and replaced under the same
+                            // name keeps what it carries.
+                            if let (Ok(old), Ok(new)) = (
+                                from.strip_prefix(&*watch_root),
+                                to.strip_prefix(&*watch_root),
+                            ) {
+                                if !is_reserved(old)
+                                    && !is_reserved(new)
+                                    && !from.exists()
+                                    && to.exists()
+                                {
+                                    renames.push((event_path(old), event_path(new)));
+                                }
+                            }
+                        }
                         // The backend dropped events; only a full walk helps.
                         rescan |= event.need_rescan();
+                        // inotify also reports files being opened and read.
+                        // Indexing reads them, so treating that as a change
+                        // would index the same file again without end.
+                        if matches!(event.kind, EventKind::Access(access)
+                            if access != AccessKind::Close(AccessMode::Write))
+                        {
+                            continue;
+                        }
                         let arrived = matches!(
                             event.kind,
                             EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(_))
                         );
+                        // A rename made outside the server takes its share
+                        // links along. One the server made has moved them.
+                        if let (EventKind::Modify(ModifyKind::Name(RenameMode::Both)), [from, to]) =
+                            (event.kind, event.paths.as_slice())
+                        {
+                            move_shares(&change_db, &watch_root, from, to).await;
+                        }
                         for path in &event.paths {
                             // The path itself may be a cached directory that
                             // has just gone away.
@@ -150,6 +207,11 @@ pub fn spawn(state: &AppState, shutdown: CancellationToken) {
                             }
                         }
                     }
+                    for (old, new) in renames {
+                        if let Err(e) = annotations::rename(&change_db, &old, &new).await {
+                            tracing::warn!(from = %old, to = %new, "Failed to move tags and comments: {e}");
+                        }
+                    }
                     for dir in changed_dirs {
                         // Errors just mean no SSE subscribers are connected.
                         let _ = fs_events.send(FsEvent::DirChanged { path: dir });
@@ -158,6 +220,18 @@ pub fn spawn(state: &AppState, shutdown: CancellationToken) {
                         let kind = if watch_root.join(&rel).exists() {
                             ChangeKind::Modified
                         } else {
+                            // Whatever takes this name later is something else.
+                            crate::services::shares::remove_under(&change_db, &rel).await;
+                            // Only when it is certainly gone: a comment cannot
+                            // be brought back.
+                            if matches!(
+                                std::fs::symlink_metadata(watch_root.join(&rel)),
+                                Err(e) if e.kind() == std::io::ErrorKind::NotFound
+                            ) {
+                                if let Err(e) = annotations::remove(&change_db, &rel).await {
+                                    tracing::warn!(path = %rel, "Failed to drop tags and comments: {e}");
+                                }
+                            }
                             ChangeKind::Deleted
                         };
                         change_log::record_best_effort(&change_db, &rel, kind, None).await;

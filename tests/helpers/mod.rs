@@ -23,6 +23,8 @@ pub struct TestApp {
     /// Direct DB access for tests that need to manipulate rows (e.g. forcing
     /// a share to be expired).
     pub db: deadpool_sqlite::Pool,
+    /// The server's own state, for what no endpoint exposes.
+    pub state: AppState,
 }
 
 #[allow(dead_code)]
@@ -61,10 +63,12 @@ impl TestApp {
             api_token_expiry_days: 0,
             changes_retention_days: 30,
             trash_retention_days: 30,
+            activity_retention_days: 90,
             max_versions_per_file: 10,
             version_retention_days: 90,
             dav_enabled: false,
             dav_allow_insecure: false,
+            ..AppConfig::default()
         };
         adjust(&mut config);
 
@@ -90,6 +94,10 @@ impl TestApp {
                 .canonicalize()
                 .expect("Root temp dir must be canonicalizable"),
         );
+
+        let shared_name = rustyfile::services::access::ensure_shared_folder(&pool, &canonical_root)
+            .await
+            .expect("Failed to create the shared folder");
 
         let login_limiter =
             rustyfile::state::new_rate_limiter(std::num::NonZeroU32::new(100).unwrap(), 60);
@@ -153,6 +161,7 @@ impl TestApp {
             ))),
             media_secret_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             canonical_root,
+            shared_name,
             login_limiter,
             password_limiter,
             account_limiter,
@@ -175,6 +184,7 @@ impl TestApp {
         // search indexing, SSE events).
         rustyfile::services::watcher::spawn(&state, tokio_util::sync::CancellationToken::new());
 
+        let state_for_test = state.clone();
         let app = build_router(state);
 
         let listener = TcpListener::bind("127.0.0.1:0")
@@ -203,6 +213,7 @@ impl TestApp {
             data_dir,
             search_indexer: search_indexer_for_test,
             db: db_for_test,
+            state: state_for_test,
         }
     }
 

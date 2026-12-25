@@ -4,6 +4,9 @@ export interface User {
   role: 'admin' | 'user'
   created_at: string
   updated_at: string
+  disabled: boolean
+  /** Largest size of the private folder; null is unlimited. */
+  quota_bytes: number | null
 }
 
 export interface FileEntry {
@@ -66,6 +69,8 @@ export interface SearchParams {
   after?: string
   before?: string
   path?: string
+  /** Only items carrying this tag. */
+  tag?: number
   limit?: number
   offset?: number
 }

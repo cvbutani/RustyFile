@@ -15,6 +15,8 @@ use axum::http::HeaderMap;
 use crate::api::files;
 use crate::api::tus::{self, Conflict};
 use crate::error::AppError;
+use crate::services::access::{self, Caller};
+use crate::services::activity::{self, Action};
 use crate::services::change_log::{self, ChangeKind};
 use crate::services::file_ops;
 use crate::services::search_index::is_reserved;
@@ -47,11 +49,12 @@ struct Source {
 /// collision without it.
 pub(crate) async fn copy_path(
     state: &AppState,
+    caller: &Caller,
     source: &str,
     destination: &str,
     overwrite: bool,
 ) -> Result<Transferred, AppError> {
-    let source = resolve_source(state, source).await?;
+    let source = resolve_source(state, caller, source).await?;
     // `file_name` and `parent` below would silently drop a `..`.
     file_ops::reject_parent_segments(destination)?;
     let destination = Path::new(destination);
@@ -60,7 +63,7 @@ pub(crate) async fn copy_path(
         .and_then(|n| n.to_str())
         .ok_or_else(|| AppError::Forbidden("Cannot write to the root directory".into()))?;
     let parent = destination.parent().and_then(Path::to_str).unwrap_or("");
-    let parent = file_ops::safe_resolve(&state.canonical_root, parent)?;
+    let parent = caller.scope.resolve(&state.canonical_root, parent)?.path;
     if !tokio::fs::metadata(&parent).await.is_ok_and(|m| m.is_dir()) {
         return Err(AppError::Conflict("Parent folder does not exist".into()));
     }
@@ -70,16 +73,20 @@ pub(crate) async fn copy_path(
         Conflict::Fail
     };
     // Also rejects the names `safe_resolve` rejects.
-    file_ops::safe_resolve(&state.canonical_root, name)?;
-    copy_to(state, source, parent.join(name), conflict).await
+    caller.scope.resolve(&state.canonical_root, name)?;
+    copy_to(state, caller, source, parent.join(name), conflict).await
 }
 
 /// The existing folder that receives copied or moved items.
 pub(crate) async fn destination_folder(
     state: &AppState,
+    caller: &Caller,
     destination: &str,
 ) -> Result<PathBuf, AppError> {
-    let folder = file_ops::safe_resolve(&state.canonical_root, destination)?;
+    let folder = caller
+        .scope
+        .resolve(&state.canonical_root, destination)?
+        .path;
     let metadata = tokio::fs::metadata(&folder)
         .await
         .map_err(|_| AppError::NotFound("Destination folder not found".into()))?;
@@ -92,42 +99,46 @@ pub(crate) async fn destination_folder(
 /// Copies one item into `folder`, taken from [`destination_folder`].
 pub(crate) async fn copy_into(
     state: &AppState,
+    caller: &Caller,
     source: &str,
     folder: &Path,
     conflict: Conflict,
 ) -> Result<Transferred, AppError> {
-    let source = resolve_source(state, source).await?;
+    let source = resolve_source(state, caller, source).await?;
     let to = folder.join(name_of(&source.path)?);
-    copy_to(state, source, to, conflict).await
+    copy_to(state, caller, source, to, conflict).await
 }
 
 /// Moves one item into `folder`, taken from [`destination_folder`].
 pub(crate) async fn move_into(
     state: &AppState,
+    caller: &Caller,
     source: &str,
     folder: &Path,
     conflict: Conflict,
 ) -> Result<Transferred, AppError> {
-    let source = resolve_source(state, source).await?;
+    let source = resolve_source(state, caller, source).await?;
     let name = name_of(&source.path)?;
     let (to, found) = look_up(state, folder.join(name)).await?;
     if to == source.path {
         return Ok(Transferred {
-            target: source.rel,
+            target: virtual_of(caller, &source.rel)?,
             created: false,
         });
     }
     check_not_inside(&source, &to)?;
+    check_not_shadowing(state, caller, &to)?;
+    let from = virtual_of(caller, &source.rel)?;
     file_ops::check_blocked_extension(name, &state.blocked_extensions)?;
     if source.is_dir {
         check_folder(state, &source.path).await?;
     }
 
     let rename = |to: PathBuf, overwrite: bool| {
-        let from = source.rel.clone();
+        let from = from.clone();
         async move {
-            let target = rel_of(state, &to);
-            files::rename_path(state, &from, &target, overwrite, &HeaderMap::new()).await?;
+            let target = virtual_of(caller, &rel_of(state, &to))?;
+            files::rename_path(state, caller, &from, &target, overwrite, &HeaderMap::new()).await?;
             Ok::<_, AppError>(target)
         }
     };
@@ -135,7 +146,7 @@ pub(crate) async fn move_into(
     if let Some(found) = found {
         if conflict == Conflict::Replace {
             check_replaceable(&source, &found)?;
-            let target = replace_file(state, &source.rel, to).await?;
+            let target = replace_file(state, caller, &from, to).await?;
             return Ok(Transferred {
                 target,
                 created: false,
@@ -162,10 +173,11 @@ pub(crate) async fn move_into(
     })
 }
 
-/// Moves the file at the root-relative `from` over the file at `to`, whose
-/// content becomes the newest version there. Returns the new path.
+/// Moves the file at the client path `from` over the file at `to`, whose
+/// content becomes the newest version there. Returns the new client path.
 pub(crate) async fn replace_file(
     state: &AppState,
+    caller: &Caller,
     from: &str,
     to: PathBuf,
 ) -> Result<String, AppError> {
@@ -181,7 +193,9 @@ pub(crate) async fn replace_file(
         }
     }
     let target = rel_of(state, &to);
-    let renamed = files::rename_path(state, from, &target, true, &HeaderMap::new()).await;
+    let client_target = virtual_of(caller, &target)?;
+    let renamed =
+        files::rename_path(state, caller, from, &client_target, true, &HeaderMap::new()).await;
     if renamed.is_ok() {
         if let Err(e) = crate::services::versions::snapshot(
             &state.db,
@@ -197,7 +211,7 @@ pub(crate) async fn replace_file(
     }
     discard(&held).await;
     renamed?;
-    Ok(target)
+    Ok(client_target)
 }
 
 /// Moves the staged file `tmp`, a sibling of `target`, into place, with the
@@ -205,18 +219,34 @@ pub(crate) async fn replace_file(
 /// if that fails, so does the write. Returns whether the file is new.
 pub(crate) async fn publish_file(
     state: &AppState,
+    caller: &Caller,
     tmp: &Path,
     target: &Path,
     keep_history: bool,
 ) -> Result<bool, AppError> {
     let found = tokio::fs::symlink_metadata(target).await.ok();
     let created = found.is_none();
+    let rel = rel_of(state, target);
+    let replaced = found.as_ref().map_or(0, |m| m.len());
+    let added = tokio::fs::metadata(tmp)
+        .await?
+        .len()
+        .saturating_sub(replaced);
+    caller
+        .check_quota(&state.canonical_root, &rel, added)
+        .await?;
     // Windows and macOS create a file empty before writing it.
     if keep_history && found.is_some_and(|m| m.is_file() && m.len() > 0) {
         snapshot(state, target).await?;
     }
     tokio::fs::rename(tmp, target).await?;
-    record_write(state, target, &rel_of(state, target), created).await;
+    record_write(state, target, &rel, created).await;
+    let action = if created || replaced == 0 {
+        Action::Upload
+    } else {
+        Action::Edit
+    };
+    activity::record(&state.db, caller, action, Some(&rel), None).await;
     Ok(created)
 }
 
@@ -231,11 +261,13 @@ pub(crate) async fn check_folder(state: &AppState, dir: &Path) -> Result<(), App
 /// Trashes, or permanently deletes, one item.
 pub(crate) async fn delete_path(
     state: &AppState,
+    caller: &Caller,
     source: &str,
     permanent: bool,
 ) -> Result<(), AppError> {
-    let source = resolve_source(state, source).await?;
-    files::remove_path(state, &source.rel, permanent, &HeaderMap::new()).await?;
+    let source = resolve_source(state, caller, source).await?;
+    let path = virtual_of(caller, &source.rel)?;
+    files::remove_path(state, caller, &path, permanent, &HeaderMap::new()).await?;
     Ok(())
 }
 
@@ -243,6 +275,7 @@ pub(crate) async fn delete_path(
 /// copy is built under a temporary name, so a failure leaves nothing behind.
 async fn copy_to(
     state: &AppState,
+    caller: &Caller,
     source: Source,
     to: PathBuf,
     conflict: Conflict,
@@ -254,12 +287,29 @@ async fn copy_to(
         ));
     }
     check_not_inside(&source, &to)?;
+    check_not_shadowing(state, caller, &to)?;
     file_ops::check_blocked_extension(name_of(&to)?, &state.blocked_extensions)?;
     // Refuse before copying anything.
     match (&found, conflict) {
         (Some(_), Conflict::Fail) => return Err(taken()),
         (Some(found), Conflict::Replace) => check_replaceable(&source, found)?,
         _ => {}
+    }
+
+    if caller.quota_bytes.is_some() {
+        let from = source.path.clone();
+        let size = blocking(move || {
+            let metadata = std::fs::symlink_metadata(&from)?;
+            Ok(if metadata.is_dir() {
+                access::folder_size(&from)
+            } else {
+                metadata.len()
+            })
+        })
+        .await?;
+        caller
+            .check_quota(&state.canonical_root, &rel_of(state, &to), size)
+            .await?;
     }
 
     let tmp = temp_sibling(&to);
@@ -298,8 +348,16 @@ async fn copy_to(
     };
     let rel = rel_of(state, &target);
     record_write(state, &target, &rel, created).await;
+    activity::record(
+        &state.db,
+        caller,
+        Action::Copy,
+        Some(&source.rel),
+        Some(&rel),
+    )
+    .await;
     Ok(Transferred {
-        target: rel,
+        target: virtual_of(caller, &rel)?,
         created,
     })
 }
@@ -327,10 +385,31 @@ pub(crate) async fn record_write(state: &AppState, target: &Path, rel: &str, cre
     });
 }
 
-async fn resolve_source(state: &AppState, user_path: &str) -> Result<Source, AppError> {
+/// How the caller names a stored path they have access to.
+fn virtual_of(caller: &Caller, rel: &str) -> Result<String, AppError> {
+    caller
+        .scope
+        .virtual_path(rel)
+        .ok_or_else(|| AppError::Forbidden("Path is outside your folders".into()))
+}
+
+fn check_not_shadowing(state: &AppState, caller: &Caller, to: &Path) -> Result<(), AppError> {
+    if caller.scope.shadows_shared(&rel_of(state, to)) {
+        return Err(AppError::Conflict(
+            "The shared folder already has this name".into(),
+        ));
+    }
+    Ok(())
+}
+
+async fn resolve_source(
+    state: &AppState,
+    caller: &Caller,
+    user_path: &str,
+) -> Result<Source, AppError> {
     let root = &*state.canonical_root;
-    let path = file_ops::safe_resolve(root, user_path)?;
-    if path == *root {
+    let access::Resolved { path, rel } = caller.scope.resolve(root, user_path)?;
+    if path == *root || caller.scope.is_area_root(&rel) {
         return Err(AppError::Forbidden(
             "The root directory cannot be copied, moved or deleted".into(),
         ));
@@ -338,7 +417,7 @@ async fn resolve_source(state: &AppState, user_path: &str) -> Result<Source, App
     // `path` has links resolved, so look at what was actually named.
     let mut named = root.clone();
     named.extend(
-        Path::new(user_path)
+        Path::new(&caller.scope.physical(user_path)?)
             .components()
             .filter(|c| matches!(c, Component::Normal(_))),
     );
@@ -353,7 +432,6 @@ async fn resolve_source(state: &AppState, user_path: &str) -> Result<Source, App
     let metadata = tokio::fs::symlink_metadata(&path)
         .await
         .map_err(|_| AppError::NotFound("Path not found".into()))?;
-    let rel = rel_of(state, &path);
     if is_reserved(Path::new(&rel)) {
         return Err(AppError::Forbidden("This name is reserved".into()));
     }

@@ -34,6 +34,8 @@ use crate::api::middleware::auth::{authenticate_api_token, require_fresh_princip
 use crate::api::{download, extract_client_ip, files, parse_trusted_proxies};
 use crate::db::token_repo;
 use crate::error::AppError;
+use crate::services::access::{self, Caller, ClientKind, Scope};
+use crate::services::activity::{self, Action};
 use crate::services::{file_ops, ops};
 use crate::state::{new_rate_limiter, AppState, IpRateLimiter};
 
@@ -131,6 +133,7 @@ struct Dav {
 struct Ctx {
     dav: Arc<Dav>,
     principal: Principal,
+    caller: Caller,
     parts: Parts,
     /// Decoded path below `/dav`.
     segments: Vec<String>,
@@ -205,7 +208,7 @@ async fn handle(dav: Arc<Dav>, peer: SocketAddr, request: Request) -> Reply {
     if foreign || parts.headers.contains_key(header::ORIGIN) {
         return Err(StatusCode::FORBIDDEN.into());
     }
-    let Some(principal) = authenticate(&dav, &parts.headers).await? else {
+    let Some((principal, caller)) = authenticate(&dav, &parts.headers).await? else {
         return Ok(challenge(&dav, &parts.headers, peer));
     };
 
@@ -213,6 +216,7 @@ async fn handle(dav: Arc<Dav>, peer: SocketAddr, request: Request) -> Reply {
     let ctx = Arc::new(Ctx {
         dav,
         principal,
+        caller,
         parts,
         segments,
     });
@@ -331,7 +335,7 @@ fn is_secure(parts: &Parts, peer: SocketAddr, trusted_proxies: &str) -> bool {
 
 /// The principal of a valid API token sent as the Basic password. Account
 /// passwords, session tokens and cookies are never accepted.
-async fn authenticate(dav: &Dav, headers: &HeaderMap) -> Result<Option<Principal>, Fail> {
+async fn authenticate(dav: &Dav, headers: &HeaderMap) -> Result<Option<(Principal, Caller)>, Fail> {
     let Some(token) = basic_password(headers) else {
         return Ok(None);
     };
@@ -339,7 +343,10 @@ async fn authenticate(dav: &Dav, headers: &HeaderMap) -> Result<Option<Principal
         return Ok(None);
     }
     match authenticate_api_token(&dav.state, &token).await {
-        Ok((_, principal)) => Ok(Some(principal)),
+        Ok((user, principal)) => {
+            let caller = Caller::new(&dav.state, &user, ClientKind::WebDav);
+            Ok(Some((principal, caller)))
+        }
         Err(AppError::Unauthorized(_)) => Ok(None),
         Err(e) => Err(e.into()),
     }
@@ -472,31 +479,27 @@ fn is_litter(name: &str) -> bool {
     name == ".DS_Store" || name.starts_with("._")
 }
 
-fn rel_of(state: &AppState, path: &Path) -> String {
-    file_ops::relative_path_string(path.strip_prefix(&*state.canonical_root).unwrap_or(path))
-}
-
-async fn resolve(state: &AppState, segments: &[String]) -> Result<Item, Fail> {
+async fn resolve(state: &AppState, caller: &Caller, segments: &[String]) -> Result<Item, Fail> {
     let hidden = StatusCode::FORBIDDEN;
     if segments.iter().any(|s| is_hidden_name(s)) {
         return Err(hidden.into());
     }
     let root = &*state.canonical_root;
-    let path = file_ops::safe_resolve(root, &segments.join("/"))?;
-    let rel = rel_of(state, &path);
-    // Again after resolving: a link or a short name can lead to such a name.
-    if rel.split('/').any(is_hidden_name) {
-        return Err(hidden.into());
-    }
-    let mut named = root.clone();
-    named.extend(segments);
+    let requested = segments.join("/");
     // Something like `C:` would replace the root instead of extending it.
-    if Path::new(&segments.join("/"))
+    if Path::new(&requested)
         .components()
         .any(|c| !matches!(c, Component::Normal(_)))
     {
         return Err(StatusCode::BAD_REQUEST.into());
     }
+    let access::Resolved { path, rel } = caller.scope.resolve(root, &requested)?;
+    // Again after resolving: a link or a short name can lead to such a name.
+    let seen = caller.scope.virtual_path(&rel).unwrap_or_default();
+    if seen.split('/').any(is_hidden_name) {
+        return Err(hidden.into());
+    }
+    let named = root.join(caller.scope.physical(&requested)?);
     let link = tokio::fs::symlink_metadata(&named)
         .await
         .is_ok_and(|m| m.file_type().is_symlink());
@@ -526,7 +529,7 @@ fn require_allowed_name(state: &AppState, name: &str) -> Result<(), Fail> {
 
 impl Ctx {
     async fn item(&self) -> Result<Item, Fail> {
-        resolve(&self.dav.state, &self.segments).await
+        resolve(&self.dav.state, &self.caller, &self.segments).await
     }
 
     fn header(&self, name: &str) -> Option<&str> {
@@ -555,7 +558,7 @@ impl Ctx {
             let tagged = match &list.resource {
                 None => None,
                 Some(url) => match url_segments(&self.parts, url) {
-                    Ok(segments) => resolve(&self.dav.state, &segments).await.ok(),
+                    Ok(segments) => resolve(&self.dav.state, &self.caller, &segments).await.ok(),
                     Err(_) => None,
                 },
             };
@@ -568,7 +571,9 @@ impl Ctx {
                 let etag = item.meta.as_ref().map(file_ops::etag);
                 list.tests.iter().all(|(negated, test)| {
                     let passed = match test {
-                        Test::Token(token) => covering.iter().any(|l| &l.token == token),
+                        Test::Token(token) => covering
+                            .iter()
+                            .any(|l| l.user_id == self.caller.user_id && &l.token == token),
                         Test::Etag(wanted) => etag.as_ref() == Some(wanted),
                     };
                     passed != *negated
@@ -583,7 +588,7 @@ impl Ctx {
         if !matched {
             return Err(StatusCode::PRECONDITION_FAILED.into());
         }
-        Ok(tokens)
+        Ok(self.dav.locks.owned(tokens, self.caller.user_id))
     }
 
     /// `If`, then `If-Match` / `If-None-Match`, then the locks in the way.
@@ -709,8 +714,20 @@ fn wanted(body: &[u8]) -> Result<Wanted, Fail> {
 
 /// The entries of `folder` a client may see, with the metadata of what they
 /// point at. Links leading out of the root, or nowhere, are left out.
-fn list(root: &Path, folder: &Path) -> Result<Vec<(String, std::fs::Metadata)>, Fail> {
+fn list(
+    root: &Path,
+    folder: &Path,
+    scope: &Scope,
+) -> Result<Vec<(String, std::fs::Metadata)>, Fail> {
     let mut entries = Vec::new();
+    // The shared folder appears at the top of the user's own folder.
+    let at_home =
+        file_ops::relative_path_string(folder.strip_prefix(root).unwrap_or(folder)) == scope.home();
+    if at_home {
+        if let Ok(meta) = std::fs::metadata(root.join(access::SHARED_DIR)) {
+            entries.push((scope.shared_name().to_string(), meta));
+        }
+    }
     for entry in std::fs::read_dir(folder)? {
         let entry = entry?;
         let Ok(name) = entry.file_name().into_string() else {
@@ -718,6 +735,9 @@ fn list(root: &Path, folder: &Path) -> Result<Vec<(String, std::fs::Metadata)>, 
         };
         // Names no request could address.
         if is_hidden_name(&name) || name.contains(|c: char| c == '\\' || c.is_control()) {
+            continue;
+        }
+        if at_home && name.eq_ignore_ascii_case(scope.shared_name()) {
             continue;
         }
         // Gone again, or unreadable.
@@ -729,8 +749,7 @@ fn list(root: &Path, folder: &Path) -> Result<Vec<(String, std::fs::Metadata)>, 
                 continue;
             };
             let below = target.strip_prefix(root);
-            if !below.is_ok_and(|rel| !file_ops::relative_path_string(rel).contains(".rustyfile_"))
-            {
+            if !below.is_ok_and(|rel| scope.can_access(&file_ops::relative_path_string(rel))) {
                 continue;
             }
             let Ok(followed) = std::fs::metadata(&target) else {
@@ -778,18 +797,25 @@ fn empty_element(ns: &str, name: &str) -> String {
     }
 }
 
-fn active_lock(lock: &Lock) -> String {
+/// A lock as `viewer` may see it: only its holder is told the token.
+fn active_lock(lock: &Lock, viewer: &Caller) -> String {
+    let token = if lock.user_id == viewer.user_id {
+        format!("<D:locktoken><D:href>{}</D:href></D:locktoken>", lock.token)
+    } else {
+        String::new()
+    };
+    let root = viewer.scope.virtual_path(&lock.path).unwrap_or_default();
     format!(
         "<D:activelock><D:locktype><D:write/></D:locktype>\
          <D:lockscope><D:exclusive/></D:lockscope><D:depth>{}</D:depth>\
          <D:owner>{}</D:owner><D:timeout>Second-{}</D:timeout>\
-         <D:locktoken><D:href>{}</D:href></D:locktoken>\
+         {}\
          <D:lockroot><D:href>{}</D:href></D:lockroot></D:activelock>",
         if lock.deep { "infinity" } else { "0" },
         lock.owner,
         lock.timeout.as_secs(),
-        lock.token,
-        href(lock.path.split('/').filter(|s| !s.is_empty()), false),
+        token,
+        href(root.split('/').filter(|s| !s.is_empty()), false),
     )
 }
 
@@ -802,7 +828,7 @@ struct Resource<'a> {
 
 impl Resource<'_> {
     /// The content of a `DAV:` property, or `None` if it has no such property.
-    fn property(&self, name: &str, dav: &Dav, quota: Option<(u64, u64)>) -> Option<String> {
+    fn property(&self, name: &str, ctx: &Ctx, quota: Option<(u64, u64)>) -> Option<String> {
         let meta = self.meta;
         let file = !meta.is_dir();
         Some(match name {
@@ -824,11 +850,12 @@ impl Resource<'_> {
             "supportedlock" => "<D:lockentry><D:lockscope><D:exclusive/></D:lockscope>\
                  <D:locktype><D:write/></D:locktype></D:lockentry>"
                 .into(),
-            "lockdiscovery" => dav
+            "lockdiscovery" => ctx
+                .dav
                 .locks
                 .covering(&self.rel)
                 .iter()
-                .map(active_lock)
+                .map(|lock| active_lock(lock, &ctx.caller))
                 .collect(),
             "quota-available-bytes" if !file => quota?.0.to_string(),
             "quota-used-bytes" if !file => quota?.1.to_string(),
@@ -836,13 +863,13 @@ impl Resource<'_> {
         })
     }
 
-    fn write(&self, out: &mut String, wanted: &Wanted, dav: &Dav, quota: Option<(u64, u64)>) {
+    fn write(&self, out: &mut String, wanted: &Wanted, ctx: &Ctx, quota: Option<(u64, u64)>) {
         let mut found = String::new();
         let mut missing = String::new();
         match wanted {
             Wanted::Names => {
                 for name in ALL_PROPS {
-                    if self.property(name, dav, quota).is_some() {
+                    if self.property(name, ctx, quota).is_some() {
                         found.push_str(&empty_element("DAV:", name));
                     }
                 }
@@ -850,7 +877,7 @@ impl Resource<'_> {
             Wanted::Values(props) => {
                 for (ns, name) in props {
                     let value = (ns == "DAV:")
-                        .then(|| self.property(name, dav, quota))
+                        .then(|| self.property(name, ctx, quota))
                         .flatten();
                     match value {
                         Some(value) => {
@@ -913,13 +940,22 @@ async fn propfind(ctx: &Ctx, body: Body) -> Reply {
     } else {
         &*dav.state.canonical_root
     };
-    let quota = match (fs4::available_space(space), fs4::total_space(space)) {
+    let mut quota = match (fs4::available_space(space), fs4::total_space(space)) {
         (Ok(free), Ok(total)) => Some((free, total.saturating_sub(free))),
         _ => None,
     };
+    // A user with a quota sees their own limit, not the size of the disk.
+    if meta.is_dir() {
+        let root = &dav.state.canonical_root;
+        if let Some(left) = ctx.caller.quota_left(root, &item.rel).await? {
+            let limit = ctx.caller.quota_bytes.unwrap_or(left);
+            quota = Some((left, limit.saturating_sub(left)));
+        }
+    }
     let children = if deep && meta.is_dir() {
         let (root, folder) = (dav.state.canonical_root.clone(), item.path.clone());
-        tokio::task::spawn_blocking(move || list(&root, &folder))
+        let scope = ctx.caller.scope.clone();
+        tokio::task::spawn_blocking(move || list(&root, &folder, &scope))
             .await
             .map_err(|e| AppError::Internal(format!("listing task failed: {e}")))??
     } else {
@@ -934,9 +970,11 @@ async fn propfind(ctx: &Ctx, body: Body) -> Reply {
         rel: item.rel.clone(),
         meta,
     }
-    .write(&mut out, &wanted, dav, quota);
+    .write(&mut out, &wanted, ctx, quota);
     for (name, meta) in &children {
-        let rel = if item.rel.is_empty() {
+        let rel = if item.rel == ctx.caller.scope.home() && name == ctx.caller.scope.shared_name() {
+            access::SHARED_DIR.to_string()
+        } else if item.rel.is_empty() {
             name.clone()
         } else {
             format!("{}/{name}", item.rel)
@@ -950,7 +988,7 @@ async fn propfind(ctx: &Ctx, body: Body) -> Reply {
             rel,
             meta,
         }
-        .write(&mut out, &wanted, dav, quota);
+        .write(&mut out, &wanted, ctx, quota);
         // Refused, not cut short, like a folder with too many entries.
         if out.len() > MAX_PROPFIND_BYTES {
             return Err(StatusCode::INSUFFICIENT_STORAGE.into());
@@ -1009,7 +1047,7 @@ async fn put_target(ctx: &Ctx) -> Result<Item, Fail> {
     if item.link && item.meta.is_none() {
         return Err(StatusCode::FORBIDDEN.into());
     }
-    if item.rel.is_empty() || item.is_dir() {
+    if ctx.caller.scope.is_area_root(&item.rel) || item.is_dir() {
         return Err(StatusCode::METHOD_NOT_ALLOWED.into());
     }
     require_parent(&item).await?;
@@ -1046,6 +1084,17 @@ async fn put(ctx: Arc<Ctx>, body: Body) -> Reply {
     }
 
     let target = put_target(&ctx).await?;
+    // Stop at the quota instead of filling the disk first.
+    let replaced = target.meta.as_ref().map_or(0, |m| m.len());
+    let allowance = ctx
+        .caller
+        .quota_left(&ctx.dav.state.canonical_root, &target.rel)
+        .await?
+        .map(|left| left.saturating_add(replaced));
+    let over_quota = |length: u64| allowance.is_some_and(|allowance| length > allowance);
+    if declared.iter().any(|length| over_quota(*length)) {
+        return Err(AppError::QuotaExceeded.into());
+    }
     let staged = Staged(
         target
             .path
@@ -1064,6 +1113,9 @@ async fn put(ctx: Arc<Ctx>, body: Body) -> Reply {
             if total > limit {
                 return Err(StatusCode::PAYLOAD_TOO_LARGE.into());
             }
+            if over_quota(total) {
+                return Err(AppError::QuotaExceeded.into());
+            }
             file.write_all(&chunk).await?;
         }
         if declared.iter().any(|length| *length != total) {
@@ -1079,7 +1131,14 @@ async fn put(ctx: Arc<Ctx>, body: Body) -> Reply {
         // The upload may have taken long; check again.
         let target = put_target(&ctx).await?;
         let history = !is_litter(target.name());
-        let created = ops::publish_file(&ctx.dav.state, &staged.0, &target.path, history).await?;
+        let created = ops::publish_file(
+            &ctx.dav.state,
+            &ctx.caller,
+            &staged.0,
+            &target.path,
+            history,
+        )
+        .await?;
         let meta = tokio::fs::metadata(&target.path).await?;
         let status = if created {
             StatusCode::CREATED
@@ -1104,12 +1163,33 @@ async fn mkcol(ctx: Arc<Ctx>) -> Reply {
         .await?;
     file_ops::create_directory(&item.path).await?;
     ops::record_write(&ctx.dav.state, &item.path, &item.rel, true).await;
+    record_folder(&ctx, &item.rel).await;
     Ok(StatusCode::CREATED.into_response())
 }
 
-/// An existing item that may be deleted or moved: not the root, not a link.
-fn require_removable(item: &Item) -> Result<&std::fs::Metadata, Fail> {
-    if item.rel.is_empty() || item.link {
+async fn record_folder(ctx: &Ctx, rel: &str) {
+    activity::record(
+        &ctx.dav.state.db,
+        &ctx.caller,
+        Action::CreateFolder,
+        Some(rel),
+        None,
+    )
+    .await;
+}
+
+/// How the client names a stored path.
+fn seen(caller: &Caller, rel: &str) -> Result<String, Fail> {
+    caller
+        .scope
+        .virtual_path(rel)
+        .ok_or_else(|| StatusCode::FORBIDDEN.into())
+}
+
+/// An existing item that may be deleted or moved: not the user's root or the
+/// shared folder, and not a link.
+fn require_removable<'a>(caller: &Caller, item: &'a Item) -> Result<&'a std::fs::Metadata, Fail> {
+    if caller.scope.is_area_root(&item.rel) || item.link {
         return Err(StatusCode::FORBIDDEN.into());
     }
     item.meta
@@ -1118,9 +1198,10 @@ fn require_removable(item: &Item) -> Result<&std::fs::Metadata, Fail> {
 }
 
 /// Into the trash, except macOS litter.
-async fn remove(state: &AppState, item: &Item) -> Result<(), Fail> {
+async fn remove(state: &AppState, caller: &Caller, item: &Item) -> Result<(), Fail> {
     let permanent = !item.is_dir() && is_litter(item.name());
-    files::remove_path(state, &item.rel, permanent, &HeaderMap::new()).await?;
+    let path = seen(caller, &item.rel)?;
+    files::remove_path(state, caller, &path, permanent, &HeaderMap::new()).await?;
     Ok(())
 }
 
@@ -1128,13 +1209,13 @@ async fn delete(ctx: Arc<Ctx>) -> Reply {
     let _writes = ctx.dav.writes.lock().await;
     ctx.still_authorized().await?;
     let item = ctx.item().await?;
-    require_removable(&item)?;
+    require_removable(&ctx.caller, &item)?;
     if item.is_dir() && ctx.header("depth").is_some_and(|d| d != "infinity") {
         return Err(StatusCode::BAD_REQUEST.into());
     }
     ctx.check(&item, &[Change::Tree(&item.rel), Change::Member(&item.rel)])
         .await?;
-    remove(&ctx.dav.state, &item).await?;
+    remove(&ctx.dav.state, &ctx.caller, &item).await?;
     ctx.dav.locks.drop_tree(&item.rel);
     Ok(StatusCode::NO_CONTENT.into_response())
 }
@@ -1163,16 +1244,16 @@ async fn transfer(ctx: Arc<Ctx>, moving: bool) -> Reply {
     let _writes = ctx.dav.writes.lock().await;
     ctx.still_authorized().await?;
     let source = ctx.item().await?;
-    let source_is_dir = require_removable(&source)?.is_dir();
+    let source_is_dir = require_removable(&ctx.caller, &source)?.is_dir();
     let Some((name, parent)) = segments.split_last() else {
         return Err(StatusCode::FORBIDDEN.into());
     };
-    let parent = resolve(state, parent).await?;
+    let parent = resolve(state, &ctx.caller, parent).await?;
     if !parent.is_dir() {
         return Err(StatusCode::CONFLICT.into());
     }
-    let mut target = resolve(state, &segments).await?;
-    if target.link || target.rel.is_empty() {
+    let mut target = resolve(state, &ctx.caller, &segments).await?;
+    if target.link || ctx.caller.scope.is_area_root(&target.rel) {
         return Err(StatusCode::FORBIDDEN.into());
     }
     let spelled = if parent.rel.is_empty() {
@@ -1214,23 +1295,33 @@ async fn transfer(ctx: Arc<Ctx>, moving: bool) -> Reply {
     // Anything else in the way goes to the trash first.
     let replace = existed && !source_is_dir && !target.is_dir();
     if existed && !replace {
-        remove(state, &target).await?;
+        remove(state, &ctx.caller, &target).await?;
         ctx.dav.locks.drop_tree(&target.rel);
     }
-    let destination = if existed { &target.rel } else { &spelled };
+    let destination = seen(&ctx.caller, if existed { &target.rel } else { &spelled })?;
+    let from = seen(&ctx.caller, &source.rel)?;
 
     if moving {
         if replace && !is_litter(target.name()) {
-            ops::replace_file(state, &source.rel, target.path.clone()).await?;
+            ops::replace_file(state, &ctx.caller, &from, target.path.clone()).await?;
         } else {
-            files::rename_path(state, &source.rel, destination, replace, &HeaderMap::new()).await?;
+            files::rename_path(
+                state,
+                &ctx.caller,
+                &from,
+                &destination,
+                replace,
+                &HeaderMap::new(),
+            )
+            .await?;
         }
         ctx.dav.locks.drop_tree(&source.rel);
     } else if shallow && source_is_dir {
         file_ops::create_directory(&target.path).await?;
         ops::record_write(state, &target.path, &target.rel, true).await;
+        record_folder(&ctx, &target.rel).await;
     } else {
-        ops::copy_path(state, &source.rel, destination, replace).await?;
+        ops::copy_path(state, &ctx.caller, &from, &destination, replace).await?;
     }
     let status = if existed {
         StatusCode::NO_CONTENT
@@ -1258,8 +1349,11 @@ fn lock_timeout(header: Option<&str>) -> Duration {
     )
 }
 
-fn lock_response(status: StatusCode, lock: &Lock) -> Response {
-    let content = format!("<D:lockdiscovery>{}</D:lockdiscovery>", active_lock(lock));
+fn lock_response(status: StatusCode, lock: &Lock, caller: &Caller) -> Response {
+    let content = format!(
+        "<D:lockdiscovery>{}</D:lockdiscovery>",
+        active_lock(lock, caller)
+    );
     xml_response(status, "prop", &content)
 }
 
@@ -1278,7 +1372,7 @@ async fn lock(ctx: Arc<Ctx>, info: Option<Element>) -> Reply {
             .locks
             .refresh(&item.rel, &tokens, timeout)
             .ok_or(StatusCode::PRECONDITION_FAILED)?;
-        return Ok(lock_response(StatusCode::OK, &lock));
+        return Ok(lock_response(StatusCode::OK, &lock, &ctx.caller));
     };
 
     let scope = info.child("lockscope");
@@ -1309,6 +1403,11 @@ async fn lock(ctx: Arc<Ctx>, info: Option<Element>) -> Reply {
         return Err(StatusCode::PAYLOAD_TOO_LARGE.into());
     }
 
+    // It would stop every other user from writing there.
+    if deep && item.rel == access::SHARED_DIR {
+        return Err(StatusCode::FORBIDDEN.into());
+    }
+
     let creating = item.meta.is_none();
     if creating {
         if item.link {
@@ -1318,7 +1417,7 @@ async fn lock(ctx: Arc<Ctx>, info: Option<Element>) -> Reply {
         require_allowed_name(state, item.name())?;
         ctx.dav.locks.check(&[Change::Member(&item.rel)], &tokens)?;
     }
-    let lock = Lock::new(item.rel.clone(), deep, owner, timeout);
+    let lock = Lock::new(ctx.caller.user_id, item.rel.clone(), deep, owner, timeout);
     ctx.dav.locks.add(lock.clone())?;
     if creating {
         // Never follows a link, and never truncates.
@@ -1328,7 +1427,9 @@ async fn lock(ctx: Arc<Ctx>, info: Option<Element>) -> Reply {
             .open(&item.path)
             .await;
         if let Err(e) = made {
-            ctx.dav.locks.release(&item.rel, &lock.token);
+            ctx.dav
+                .locks
+                .release(&item.rel, &lock.token, ctx.caller.user_id);
             return Err(e.into());
         }
         ops::record_write(state, &item.path, &item.rel, true).await;
@@ -1338,7 +1439,7 @@ async fn lock(ctx: Arc<Ctx>, info: Option<Element>) -> Reply {
     } else {
         StatusCode::OK
     };
-    let mut response = lock_response(status, &lock);
+    let mut response = lock_response(status, &lock, &ctx.caller);
     let token = HeaderValue::from_str(&format!("<{}>", lock.token))
         .expect("lock token is a valid header value");
     response.headers_mut().insert("lock-token", token);
@@ -1350,7 +1451,7 @@ async fn unlock(ctx: &Ctx) -> Reply {
     let token = token.trim().trim_start_matches('<').trim_end_matches('>');
     ctx.still_authorized().await?;
     let item = ctx.item().await?;
-    if ctx.dav.locks.release(&item.rel, token) {
+    if ctx.dav.locks.release(&item.rel, token, ctx.caller.user_id) {
         Ok(StatusCode::NO_CONTENT.into_response())
     } else {
         Err(StatusCode::CONFLICT.into())

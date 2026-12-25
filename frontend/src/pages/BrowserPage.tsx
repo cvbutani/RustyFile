@@ -17,6 +17,8 @@ import FileActionsProvider from '../components/actions/FileActionsProvider'
 import BrowserListing from '../components/browser/BrowserListing'
 import SelectionBar from '../components/browser/SelectionBar'
 import Toolbar from '../components/browser/Toolbar'
+import { useTags } from '../components/tags/store'
+import { withTag } from '../lib/tags'
 import { useBrowserSearch } from '../components/browser/useBrowserSearch'
 import { errorBanner, iconButton, primaryButton, textButton } from '../lib/ui'
 
@@ -58,6 +60,8 @@ export default function BrowserPage() {
   const [bulkDeleting, setBulkDeleting] = useState(false)
 
   const search = useBrowserSearch(currentPath)
+  const [tagFilter, setTagFilter] = useState<number | null>(null)
+  const { byPath } = useTags()
   const handleNavigate = useOpenEntry()
 
   const toggleSelect = useCallback((path: string) => {
@@ -81,11 +85,13 @@ export default function BrowserPage() {
   const selectAll = useCallback(async () => {
     try {
       const all = await loadAll()
-      if (pathRef.current === currentPath) setSelected(new Set(all.map((i) => i.path)))
+      if (pathRef.current === currentPath) {
+        setSelected(new Set(withTag(all, byPath, tagFilter).map((i) => i.path)))
+      }
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Failed to select all')
     }
-  }, [loadAll, currentPath])
+  }, [loadAll, currentPath, byPath, tagFilter])
 
   const clearSelection = useCallback(() => {
     setSelected(new Set())
@@ -254,6 +260,8 @@ export default function BrowserPage() {
           selected={selected}
           onToggleSelect={toggleSelect}
           onExtract={handleExtract}
+          tagFilter={tagFilter}
+          onTagFilterChange={setTagFilter}
         />
 
         {/* Mobile upload FAB */}

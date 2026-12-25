@@ -22,6 +22,8 @@ export function createFavoritesStore(client: FavoritesClient) {
   let loading = false
   /** Changes still being saved, which a fetched list may not include yet. */
   const pending = new Map<string, { on: boolean }>()
+  /** Per path with requests under way: the last one, and what the server last accepted. */
+  const queues = new Map<string, { last: Promise<unknown>; saved: boolean | undefined }>()
 
   const publish = (next: Partial<FavoritesSnapshot>) => {
     snapshot = { ...snapshot, ...next }
@@ -40,7 +42,9 @@ export function createFavoritesStore(client: FavoritesClient) {
       let paths = await client.list()
       if (mine !== version) return
       for (const [path, { on }] of pending) paths = withChange(paths, path, on)
-      publish({ paths, error: null })
+      const current = snapshot.paths
+      const same = current?.length === paths.length && paths.every((p, i) => p === current[i])
+      if (!same || snapshot.error !== null) publish({ paths: same ? current : paths, error: null })
     } catch (err) {
       if (mine === version) {
         publish({ error: err instanceof Error ? err.message : 'Failed to load favorites' })
@@ -63,6 +67,7 @@ export function createFavoritesStore(client: FavoritesClient) {
     ensure: (owner: unknown) => {
       if (snapshot.owner !== owner) {
         pending.clear()
+        queues.clear()
         publish({ owner, paths: null, error: null })
       } else if (snapshot.paths !== null || loading) {
         return
@@ -72,17 +77,28 @@ export function createFavoritesStore(client: FavoritesClient) {
     /** Star or unstar `path`, showing the change before the server confirms it. */
     set: async (path: string, on: boolean) => {
       const change = { on }
-      const was = snapshot.paths?.includes(path)
+      const queue = queues.get(path) ?? {
+        last: Promise.resolve(),
+        saved: snapshot.paths?.includes(path),
+      }
+      queues.set(path, queue)
       pending.set(path, change)
       if (snapshot.paths) publish({ paths: withChange(snapshot.paths, path, on) })
+      // One request per path at a time, so that the server applies them in order.
+      const request = queue.last
+        .catch(() => {})
+        .then(() => (on ? client.add(path) : client.remove(path)))
+      queue.last = request
       try {
-        await (on ? client.add(path) : client.remove(path))
+        await request
+        queue.saved = on
       } catch (err) {
-        if (pending.get(path) === change && was !== undefined && snapshot.paths) {
-          publish({ paths: withChange(snapshot.paths, path, was) })
+        if (pending.get(path) === change && queue.saved !== undefined && snapshot.paths) {
+          publish({ paths: withChange(snapshot.paths, path, queue.saved) })
         }
         throw err
       } finally {
+        if (queue.last === request) queues.delete(path)
         if (pending.get(path) === change) pending.delete(path)
         void revalidate()
       }

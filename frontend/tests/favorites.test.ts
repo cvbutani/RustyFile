@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { lookupEntries, mapLimit, topmost, type FsAnswer } from '../src/lib/entryLookup.ts'
 import { createFavoritesStore } from '../src/lib/favoritesStore.ts'
+import { latestOnly } from '../src/lib/latest.ts'
 import type { FileEntry } from '../src/lib/types.ts'
 
 const entry = (path: string, is_dir = false): FileEntry => ({
@@ -116,4 +117,72 @@ test('a failed change is rolled back, and a new session starts empty', async () 
   assert.equal(store.getSnapshot().paths, null)
   await tick()
   assert.equal(store.getSnapshot().error, 'offline')
+})
+
+test('an unchanged list keeps its identity', async () => {
+  const store = createFavoritesStore({
+    list: () => Promise.resolve(['a', 'b']),
+    add: () => Promise.resolve(),
+    remove: () => Promise.resolve(),
+  })
+  store.ensure('session')
+  await tick()
+  const before = store.getSnapshot()
+  await store.revalidate()
+  assert.equal(store.getSnapshot(), before)
+})
+
+test('changes to one path are sent one at a time, in order', async () => {
+  const added = deferred<void>()
+  const sent: string[] = []
+  const store = createFavoritesStore({
+    list: () => Promise.resolve([]),
+    add: (path) => {
+      sent.push(`add ${path}`)
+      return added.promise
+    },
+    remove: async (path) => {
+      sent.push(`remove ${path}`)
+    },
+  })
+  store.ensure('session')
+  await tick()
+  const star = store.set('a', true)
+  const unstar = store.set('a', false)
+  const other = store.set('b', false)
+  await tick()
+  assert.deepEqual(sent, ['add a', 'remove b'])
+  added.resolve()
+  await Promise.all([star, unstar, other])
+  assert.deepEqual(sent, ['add a', 'remove b', 'remove a'])
+})
+
+test('two failed changes to one path restore what the server has', async () => {
+  let online = true
+  const offline = () => Promise.reject(new Error('offline'))
+  const store = createFavoritesStore({
+    list: () => (online ? Promise.resolve([]) : offline()),
+    add: offline,
+    remove: offline,
+  })
+  store.ensure('session')
+  await tick()
+  online = false
+  const results = await Promise.allSettled([store.set('a', true), store.set('a', false)])
+  assert.deepEqual(results.map((r) => r.status), ['rejected', 'rejected'])
+  assert.deepEqual(store.getSnapshot().paths, [])
+})
+
+test('only the latest load is applied', async () => {
+  const run = latestOnly()
+  const first = deferred<string>()
+  const applied: string[] = []
+  const failures: unknown[] = []
+  const slow = run(first.promise, (v) => applied.push(v), (e) => failures.push(e))
+  await run(Promise.resolve('new'), (v) => applied.push(v), (e) => failures.push(e))
+  first.resolve('old')
+  await slow
+  await run(Promise.reject('down'), (v) => applied.push(v as string), (e) => failures.push(e))
+  assert.deepEqual(applied, ['new'])
+  assert.deepEqual(failures, ['down'])
 })

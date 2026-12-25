@@ -6,7 +6,7 @@
 git clone https://github.com/cvbutani/RustyFile.git
 cd RustyFile
 cargo build          # Verify it compiles
-cargo test           # Run the test suite (34 integration tests)
+cargo test           # Run the test suite (unit and integration tests)
 ```
 
 ### Prerequisites

@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { joinPath, moveBlocker, moveEntries, parentPath, validateName } from '../src/lib/move.ts'
+import { copyBlocker, joinPath, moveBlocker, parentPath, transferEntries, validateName } from '../src/lib/move.ts'
+import { chunkPaths, MAY_BE_RUNNING, runBulk, succeeded } from '../src/lib/bulkOps.ts'
 import type { FileEntry } from '../src/lib/types.ts'
 
 const entry = (path: string, is_dir = false): FileEntry => ({
@@ -37,26 +38,54 @@ test('a folder cannot be moved into itself, its children or where it already is'
   assert.equal(moveBlocker([entry('x'), entry('d/y')], ''), null)
 })
 
-test('a multi-move carries on past failures and separates conflicts', async () => {
-  const calls: [string, string, boolean][] = []
-  const result = await moveEntries(
-    [entry('a'), entry('b'), entry('c'), entry('dest/d')],
-    'dest',
-    async (from, to, overwrite) => {
-      calls.push([from, to, overwrite])
-      if (from === 'a') throw httpError(409, 'Destination already exists')
-      if (from === 'b') throw httpError(403, 'Nope')
-    },
-  )
-  // `dest/d` is already there, so it is not sent at all.
-  assert.deepEqual(calls, [['a', 'dest/a', false], ['b', 'dest/b', false], ['c', 'dest/c', false]])
-  assert.deepEqual(result.moved.map((e) => e.path), ['c'])
+test('a folder cannot be copied into itself, but can be copied next to itself', () => {
+  const dir = [entry('a/b', true)]
+  assert.match(copyBlocker(dir, 'a/b/c')!, /itself/)
+  assert.equal(copyBlocker(dir, 'a'), null)
+})
+
+test('a transfer separates done, conflicts and failures', async () => {
+  const result = await transferEntries([entry('a'), entry('b'), entry('c'), entry('d')], async (paths) => [
+    { path: paths[0], status: 409 },
+    { path: paths[1], status: 403, error: 'Nope' },
+    { path: paths[2], status: 200 },
+    { path: paths[3], status: 201 },
+  ])
+  assert.deepEqual(result.done.map((e) => e.path), ['c', 'd'])
   assert.deepEqual(result.conflicts.map((e) => e.path), ['a'])
   assert.deepEqual(result.failed.map((f) => [f.entry.path, f.reason]), [['b', 'Nope']])
 })
 
-test('overwrite is only sent when asked for', async () => {
-  const flags: boolean[] = []
-  await moveEntries([entry('a')], 'd', async (_f, _t, overwrite) => void flags.push(overwrite), true)
-  assert.deepEqual(flags, [true])
+test('selections over the server limits are split', () => {
+  const many = Array.from({ length: 2001 }, (_, i) => `f${i}`)
+  assert.deepEqual(chunkPaths(many).map((c) => c.length), [1000, 1000, 1])
+  assert.deepEqual(chunkPaths(many).flat(), many)
+  assert.deepEqual(chunkPaths(['x'.repeat(600_000), 'y'.repeat(600_000)]).map((c) => c.length), [1, 1])
+  assert.deepEqual(chunkPaths([]), [])
+})
+
+test('a request that fails as a whole fails only its own paths', async () => {
+  const paths = Array.from({ length: 1001 }, (_, i) => `f${i}`)
+  const results = await runBulk(paths, async (chunk) => {
+    if (chunk.length === 1000) throw httpError(500, 'Broken')
+    return { results: chunk.map((path) => ({ path, status: 200 })) }
+  })
+  assert.equal(results.length, 1001)
+  assert.deepEqual([results[0].status, results[0].error, results[1000].status], [500, 'Broken', 200])
+})
+
+test('a timeout or network error stops the rest, as the outcome is unknown', async () => {
+  const paths = Array.from({ length: 2001 }, (_, i) => `f${i}`)
+  for (const error of [httpError(408, 'Request Timeout'), new TypeError('Failed to fetch')]) {
+    let sent = 0
+    const results = await runBulk(paths, async () => {
+      sent += 1
+      throw error
+    })
+    assert.equal(sent, 1)
+    assert.equal(results.length, 2001)
+    assert.equal(results[0].error, MAY_BE_RUNNING)
+    assert.match(results[2000].error!, /not sent/i)
+    assert.equal(results.some(succeeded), false)
+  }
 })

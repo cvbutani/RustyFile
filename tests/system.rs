@@ -62,3 +62,53 @@ async fn stats_report_storage_usage() {
     assert_eq!(body["version_entries"], 1);
     assert!(body["versions_bytes"].as_u64().unwrap() >= 3);
 }
+
+#[tokio::test]
+async fn stats_report_disk_space() {
+    let app = TestApp::spawn().await;
+    let token = app.create_admin().await;
+
+    let body = stats(&app, &token).await;
+    let total = body["disk_total_bytes"].as_u64().expect("disk total");
+    let free = body["disk_free_bytes"].as_u64().expect("disk free");
+    assert!(total > 0);
+    assert!(free <= total);
+}
+
+#[tokio::test]
+async fn disk_requires_auth() {
+    let app = TestApp::spawn().await;
+    let resp = app
+        .client
+        .get(app.url("/api/system/disk"))
+        .send()
+        .await
+        .expect("Failed to send request");
+    assert_eq!(resp.status(), 401);
+}
+
+#[tokio::test]
+async fn disk_reports_only_disk_space() {
+    let app = TestApp::spawn().await;
+    let token = app.create_admin().await;
+
+    let resp = app
+        .client
+        .get(app.url("/api/system/disk"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .expect("Failed to fetch disk space");
+    assert_eq!(resp.status(), 200);
+    let body: serde_json::Value = resp.json().await.expect("Failed to parse disk space");
+
+    let mut keys: Vec<&str> = body
+        .as_object()
+        .expect("object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["disk_free_bytes", "disk_total_bytes"]);
+    assert!(body["disk_total_bytes"].as_u64().unwrap() > 0);
+}

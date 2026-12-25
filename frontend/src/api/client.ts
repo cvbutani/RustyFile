@@ -1,4 +1,5 @@
-import type { ApiError, SearchParams, SearchResponse } from '../lib/types'
+import type { ApiError, AuthResponse, SearchParams, SearchResponse } from '../lib/types'
+import { lastRefreshed, markRefreshed, sessionSettled, waitForRefresh, withSessionLock } from '../lib/session.ts'
 
 export class ApiClientError extends Error {
   status: number
@@ -12,24 +13,40 @@ export class ApiClientError extends Error {
   }
 }
 
-async function request<T>(
+async function send(
   method: string,
   path: string,
   body?: unknown,
   raw = false,
   signal?: AbortSignal,
-): Promise<T> {
-  const headers: Record<string, string> = {}
+  extraHeaders?: Record<string, string>,
+): Promise<Response> {
+  const headers: Record<string, string> = { ...extraHeaders }
   if (body && !raw) headers['Content-Type'] = 'application/json'
   if (body && raw) headers['Content-Type'] = 'text/plain'
 
-  const res = await fetch(path, {
+  const init: RequestInit = {
     method,
     headers,
     signal,
     // Auth is handled entirely via HttpOnly cookie (sent automatically for same-origin).
     body: body ? (raw ? (body as string) : JSON.stringify(body)) : undefined,
-  })
+  }
+  const refreshedBefore = lastRefreshed()
+  let res = await fetch(path, init)
+
+  // A request that crossed a session refresh carries the replaced cookie. Wait
+  // for the refresh to finish, then try once more with the new one.
+  if (res.status === 401 && !path.includes('/auth/')) {
+    await sessionSettled()
+    res = await fetch(path, init)
+    // Another tab may have rotated the cookie before this one could see it.
+    if (res.status === 401) {
+      await waitForRefresh(refreshedBefore)
+      await sessionSettled()
+      res = await fetch(path, init)
+    }
+  }
 
   if (!res.ok) {
     if (res.status === 401 && !path.includes('/auth/')) {
@@ -41,6 +58,17 @@ async function request<T>(
     throw new ApiClientError(res.status, err.code ?? 'UNKNOWN', err.error)
   }
 
+  return res
+}
+
+async function request<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  raw = false,
+  signal?: AbortSignal,
+): Promise<T> {
+  const res = await send(method, path, body, raw, signal)
   if (res.status === 204) return {} as T
   const text = await res.text()
   if (!text) return {} as T
@@ -58,6 +86,21 @@ export const api = {
     request<T>('PATCH', path, body, false, signal),
   delete: <T>(path: string, signal?: AbortSignal) =>
     request<T>('DELETE', path, undefined, false, signal),
+  /**
+   * Save a text file. With `etag`, the server answers 412 if the file has changed
+   * since; with null, it overwrites. Returns the ETag of the saved file.
+   */
+  saveText: async (path: string, content: string, etag: string | null) => {
+    const res = await send('PUT', path, content, true, undefined, etag ? { 'If-Match': etag } : undefined)
+    return res.headers.get('ETag')
+  },
+  /** Exchange the session cookie for a new one. */
+  refreshSession: () =>
+    withSessionLock(async () => {
+      const res = await request<AuthResponse>('POST', '/api/auth/refresh')
+      markRefreshed()
+      return res
+    }),
   search: (params: SearchParams, signal?: AbortSignal) => {
     const qs = new URLSearchParams()
     qs.set('q', params.q)

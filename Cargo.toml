@@ -56,6 +56,7 @@ utoipa = { version = "5", features = ["axum_extras", "chrono"] }
 pdf-extract = "0.12.1"
 wait-timeout = "0.2"
 fs4 = "1"
+quick-xml = "0.41"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"

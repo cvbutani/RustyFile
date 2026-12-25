@@ -28,10 +28,15 @@ pub struct TestApp {
 #[allow(dead_code)]
 impl TestApp {
     pub async fn spawn() -> Self {
+        Self::spawn_with(|_| {}).await
+    }
+
+    /// Like `spawn`, with the configuration adjusted first.
+    pub async fn spawn_with(adjust: impl FnOnce(&mut AppConfig)) -> Self {
         let root_dir = TempDir::new().expect("Failed to create root temp dir");
         let data_dir = TempDir::new().expect("Failed to create data temp dir");
 
-        let config = AppConfig {
+        let mut config = AppConfig {
             host: "127.0.0.1".into(),
             port: 0,
             root: root_dir.path().to_string_lossy().to_string(),
@@ -44,6 +49,7 @@ impl TestApp {
             setup_timeout_minutes: 5,
             cors_origins: "*".into(),
             max_upload_bytes: 50 * 1024 * 1024,
+            max_file_bytes: 0,
             max_password_length: 128,
             max_listing_items: 10_000,
             trusted_proxies: "".into(),
@@ -57,7 +63,10 @@ impl TestApp {
             trash_retention_days: 30,
             max_versions_per_file: 10,
             version_retention_days: 90,
+            dav_enabled: false,
+            dav_allow_insecure: false,
         };
+        adjust(&mut config);
 
         let pool = create_pool(&config).expect("Failed to create pool");
         run_migrations(&pool)

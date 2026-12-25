@@ -4,6 +4,7 @@ pub mod change_log;
 pub mod extract;
 pub mod file_ops;
 pub mod media_sign;
+pub mod ops;
 pub mod search_index;
 pub mod thumbnail;
 pub mod transcoder;

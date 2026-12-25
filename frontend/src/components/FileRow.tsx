@@ -1,12 +1,23 @@
 import { memo } from 'react'
-import { Trash, Download, EditPencil, Expand } from 'iconoir-react'
+import { Trash, Download, EditPencil, Expand, CheckCircle } from 'iconoir-react'
 import type { FileEntry } from '../lib/types'
 import { formatSize, formatDate } from '../lib/format'
 import { isTextFile } from '../lib/paths'
-import { encodeFsPath } from '../lib/paths'
-import { isExtractableArchive, directoryZipUrl } from '../lib/archive'
+import { isExtractableArchive } from '../lib/archive'
+import { downloadHref, rowMenuActions } from '../lib/rowActions'
 import { iconButton, meta } from '../lib/ui'
 import TypeTile from './TypeTile'
+import FileActionMenu from './actions/FileActionMenu'
+
+const MENU_ICONS = { select: CheckCircle, download: Download, delete: Trash }
+
+/** A link click, so that the response's attachment header saves the file. */
+function download(href: string) {
+  const link = document.createElement('a')
+  link.href = href
+  link.download = ''
+  link.click()
+}
 
 interface FileRowProps {
   entry: FileEntry
@@ -16,6 +27,8 @@ interface FileRowProps {
   selectMode: boolean
   onToggleSelect: (path: string) => void
   showFullPath?: boolean
+  /** False where the view has no selection. */
+  selectable?: boolean
   onExtract?: (path: string) => void
 }
 
@@ -27,6 +40,7 @@ export default memo(function FileRow({
   selectMode,
   onToggleSelect,
   showFullPath,
+  selectable = true,
   onExtract,
 }: FileRowProps) {
   const handleClick = () => {
@@ -83,7 +97,9 @@ export default memo(function FileRow({
         {/* Quick actions (hover or focus, not in select mode) */}
         <div
           className={`flex items-center justify-end transition-opacity ${
-            selectMode ? 'invisible' : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'
+            selectMode
+              ? 'invisible'
+              : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100 has-aria-expanded:opacity-100'
           }`}
         >
           {!entry.is_dir && isTextFile(entry) && (
@@ -115,11 +131,7 @@ export default memo(function FileRow({
             </button>
           )}
           <a
-            href={
-              entry.is_dir
-                ? directoryZipUrl(entry.path)
-                : `/api/fs/download/${encodeFsPath(entry.path)}`
-            }
+            href={downloadHref(entry)}
             onClick={(e) => e.stopPropagation()}
             className={iconButton}
             title={entry.is_dir ? 'Download as ZIP' : 'Download'}
@@ -141,6 +153,7 @@ export default memo(function FileRow({
           >
             <Trash width={18} height={18} strokeWidth={1.8} />
           </button>
+          <FileActionMenu entry={entry} />
         </div>
       </div>
 
@@ -163,6 +176,17 @@ export default memo(function FileRow({
             {entry.is_dir ? 'Folder' : formatSize(entry.size)} · {formatDate(entry.modified)}
           </span>
         </span>
+        {!selectMode && (
+          <FileActionMenu
+            entry={entry}
+            className="-mr-2"
+            extra={rowMenuActions(entry, MENU_ICONS, {
+              select: selectable ? onToggleSelect : undefined,
+              download,
+              delete: onDelete,
+            })}
+          />
+        )}
       </div>
     </>
   )

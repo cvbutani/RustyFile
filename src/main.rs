@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use tokio::net::TcpListener;
@@ -61,6 +62,15 @@ async fn create_restricted_dir(path: &std::path::Path) -> std::io::Result<()> {
 /// The filesystem watcher keeps the index fresh in real time; the periodic
 /// full reindex is a safety net for events missed under load.
 const FULL_REINDEX_INTERVAL_SECS: u64 = 6 * 60 * 60;
+
+/// Thumbnail location; `/api/system/stats` measures the same directory.
+fn thumb_cache_dir(config: &AppConfig) -> PathBuf {
+    PathBuf::from(&config.cache_dir).join("thumbs")
+}
+
+fn hls_cache_dir(config: &AppConfig) -> PathBuf {
+    PathBuf::from(&config.cache_dir).join("hls")
+}
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -158,9 +168,7 @@ async fn main() -> anyhow::Result<()> {
     let dir_cache =
         rustyfile::services::cache::DirCache::new(DIR_CACHE_CAPACITY, DIR_CACHE_TTL_SECS);
 
-    let thumb_cache_dir = std::path::PathBuf::from(&config.data_dir)
-        .join("cache")
-        .join("thumbs");
+    let thumb_cache_dir = thumb_cache_dir(&config);
     create_restricted_dir(&thumb_cache_dir).await?;
     let thumb_worker = rustyfile::services::thumbnail::ThumbWorker::new(
         THUMB_WORKER_CONCURRENCY,
@@ -168,9 +176,7 @@ async fn main() -> anyhow::Result<()> {
         THUMB_MAX_DIMENSION,
     );
 
-    let hls_dir = std::path::PathBuf::from(&config.data_dir)
-        .join("cache")
-        .join("hls");
+    let hls_dir = hls_cache_dir(&config);
     create_restricted_dir(&hls_dir).await?;
     let transcoder = rustyfile::services::transcoder::HlsTranscoder::new(
         hls_dir,
@@ -273,6 +279,7 @@ async fn main() -> anyhow::Result<()> {
     rustyfile::services::trash::spawn_cleanup_task(
         state.db.clone(),
         state.config.data_dir.clone(),
+        state.canonical_root.clone(),
         state.config.trash_retention_days,
         shutdown_token.clone(),
     );
@@ -425,4 +432,21 @@ async fn shutdown_signal(shutdown_token: CancellationToken) {
 
     // Signal all background tasks to stop.
     shutdown_token.cancel();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn media_caches_live_under_cache_dir() {
+        let config = AppConfig {
+            data_dir: "/config".into(),
+            cache_dir: "/scratch".into(),
+            ..AppConfig::default()
+        };
+        let cache = PathBuf::from("/scratch");
+        assert_eq!(thumb_cache_dir(&config), cache.join("thumbs"));
+        assert_eq!(hls_cache_dir(&config), cache.join("hls"));
+    }
 }

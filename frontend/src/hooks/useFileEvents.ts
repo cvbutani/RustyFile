@@ -42,7 +42,11 @@ export function useFileEvents(currentPath: string, onDirChanged: () => void) {
       }
       if (event.type !== 'dir_changed' || event.path !== pathRef.current) return
       window.clearTimeout(debounceTimer)
-      debounceTimer = window.setTimeout(() => onDirChangedRef.current(), REFRESH_DEBOUNCE_MS)
+      debounceTimer = window.setTimeout(() => {
+        // For listeners outside the folder view, so they need no second stream.
+        window.dispatchEvent(new Event('rustyfile:files-changed'))
+        onDirChangedRef.current()
+      }, REFRESH_DEBOUNCE_MS)
     }
 
     source.onerror = () => {

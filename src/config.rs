@@ -2,6 +2,7 @@ use clap::Parser;
 use figment::providers::{Env, Format, Serialized, Toml};
 use figment::Figment;
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 
 #[derive(Debug, Parser)]
 #[command(name = "rustyfile", version, about = "Fast, self-hosted file browser")]
@@ -54,6 +55,10 @@ struct CliArgs {
     #[arg(long, env = "RUSTYFILE_MAX_UPLOAD_BYTES")]
     max_upload_bytes: Option<usize>,
 
+    /// Maximum size of a whole uploaded file in bytes (0 = unlimited)
+    #[arg(long, env = "RUSTYFILE_MAX_FILE_BYTES")]
+    max_file_bytes: Option<u64>,
+
     /// Maximum password length
     #[arg(long, env = "RUSTYFILE_MAX_PASSWORD_LENGTH")]
     max_password_length: Option<usize>,
@@ -105,6 +110,14 @@ struct CliArgs {
     /// Days to keep file versions (0 = keep forever)
     #[arg(long, env = "RUSTYFILE_VERSION_RETENTION_DAYS")]
     version_retention_days: Option<u64>,
+
+    /// Serve the root over WebDAV at /dav
+    #[arg(long, env = "RUSTYFILE_DAV_ENABLED")]
+    dav_enabled: Option<bool>,
+
+    /// Accept WebDAV credentials over plain HTTP from other machines
+    #[arg(long, env = "RUSTYFILE_DAV_ALLOW_INSECURE")]
+    dav_allow_insecure: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -146,6 +159,11 @@ pub struct AppConfig {
     #[serde(default = "default_max_upload_bytes")]
     pub max_upload_bytes: usize,
 
+    /// Maximum size of a whole uploaded file in bytes (0 = unlimited).
+    /// `max_upload_bytes` limits a single request.
+    #[serde(default)]
+    pub max_file_bytes: u64,
+
     /// Prevents Argon2 DoS.
     #[serde(default = "default_max_password_length")]
     pub max_password_length: usize,
@@ -156,7 +174,8 @@ pub struct AppConfig {
     #[serde(default = "default_trusted_proxies")]
     pub trusted_proxies: String,
 
-    #[serde(default = "default_cache_dir")]
+    /// Empty means `<data_dir>/cache`; `load` fills it in.
+    #[serde(default)]
     pub cache_dir: String,
 
     #[serde(default = "default_tus_expiry_hours")]
@@ -165,8 +184,9 @@ pub struct AppConfig {
     #[serde(default = "default_secure_cookie")]
     pub secure_cookie: bool,
 
-    /// Comma-separated list of blocked file extensions for uploads (e.g. ".php,.sh,.exe")
-    #[serde(default = "default_blocked_upload_extensions")]
+    /// Comma-separated list of blocked file extensions for uploads (e.g. ".php,.sh,.exe").
+    /// Empty (the default) blocks nothing.
+    #[serde(default)]
     pub blocked_upload_extensions: String,
 
     /// Max API requests per IP per minute for expensive endpoints (search, thumbnails, HLS)
@@ -192,6 +212,14 @@ pub struct AppConfig {
     /// Days to keep file versions (0 = keep forever)
     #[serde(default = "default_version_retention_days")]
     pub version_retention_days: u64,
+
+    /// Serve the root over WebDAV at `/dav`, with API tokens as passwords.
+    #[serde(default)]
+    pub dav_enabled: bool,
+
+    /// Accept WebDAV credentials over plain HTTP from other machines.
+    #[serde(default)]
+    pub dav_allow_insecure: bool,
 }
 
 // ── Default value constants (single source of truth) ──────────────────────────
@@ -207,14 +235,12 @@ const DEFAULT_MIN_PASSWORD_LENGTH: usize = 10;
 const DEFAULT_SETUP_TIMEOUT_MINUTES: u64 = 5;
 const DEFAULT_CORS_ORIGINS: &str = "same-origin";
 const DEFAULT_MAX_UPLOAD_BYTES: usize = 50 * 1024 * 1024; // 50 MB
+const DEFAULT_MAX_FILE_BYTES: u64 = 0; // unlimited
 const DEFAULT_MAX_PASSWORD_LENGTH: usize = 128;
 const DEFAULT_MAX_LISTING_ITEMS: usize = 10_000;
 const DEFAULT_TRUSTED_PROXIES: &str = "127.0.0.1";
-const DEFAULT_CACHE_DIR: &str = "./rustyfile-data/cache";
 const DEFAULT_TUS_EXPIRY_HOURS: u64 = 24;
 const DEFAULT_SECURE_COOKIE: bool = true;
-const DEFAULT_BLOCKED_UPLOAD_EXTENSIONS: &str =
-    ".php,.phtml,.php5,.sh,.bash,.cgi,.pl,.py,.rb,.exe,.bat,.cmd,.ps1,.msi,.dll,.so,.com,.scr,.vbs,.vbe,.wsf,.wsh,.jar";
 const DEFAULT_API_RATE_LIMIT: u32 = 60;
 const DEFAULT_API_TOKEN_EXPIRY_DAYS: u64 = 365;
 const DEFAULT_CHANGES_RETENTION_DAYS: u64 = 30;
@@ -267,17 +293,11 @@ fn default_max_listing_items() -> usize {
 fn default_trusted_proxies() -> String {
     DEFAULT_TRUSTED_PROXIES.into()
 }
-fn default_cache_dir() -> String {
-    DEFAULT_CACHE_DIR.into()
-}
 fn default_tus_expiry_hours() -> u64 {
     DEFAULT_TUS_EXPIRY_HOURS
 }
 fn default_secure_cookie() -> bool {
     DEFAULT_SECURE_COOKIE
-}
-fn default_blocked_upload_extensions() -> String {
-    DEFAULT_BLOCKED_UPLOAD_EXTENSIONS.into()
 }
 fn default_api_rate_limit() -> u32 {
     DEFAULT_API_RATE_LIMIT
@@ -313,19 +333,22 @@ impl Default for AppConfig {
             setup_timeout_minutes: DEFAULT_SETUP_TIMEOUT_MINUTES,
             cors_origins: DEFAULT_CORS_ORIGINS.into(),
             max_upload_bytes: DEFAULT_MAX_UPLOAD_BYTES,
+            max_file_bytes: DEFAULT_MAX_FILE_BYTES,
             max_password_length: DEFAULT_MAX_PASSWORD_LENGTH,
             max_listing_items: DEFAULT_MAX_LISTING_ITEMS,
             trusted_proxies: DEFAULT_TRUSTED_PROXIES.into(),
-            cache_dir: DEFAULT_CACHE_DIR.into(),
+            cache_dir: String::new(),
             tus_expiry_hours: DEFAULT_TUS_EXPIRY_HOURS,
             secure_cookie: DEFAULT_SECURE_COOKIE,
-            blocked_upload_extensions: DEFAULT_BLOCKED_UPLOAD_EXTENSIONS.into(),
+            blocked_upload_extensions: String::new(),
             api_rate_limit: DEFAULT_API_RATE_LIMIT,
             api_token_expiry_days: DEFAULT_API_TOKEN_EXPIRY_DAYS,
             changes_retention_days: DEFAULT_CHANGES_RETENTION_DAYS,
             trash_retention_days: DEFAULT_TRASH_RETENTION_DAYS,
             max_versions_per_file: DEFAULT_MAX_VERSIONS_PER_FILE,
             version_retention_days: DEFAULT_VERSION_RETENTION_DAYS,
+            dav_enabled: false,
+            dav_allow_insecure: false,
         }
     }
 }
@@ -347,11 +370,13 @@ fn toml_layer(path: &str) -> Figment {
 impl AppConfig {
     /// Precedence: defaults < config.toml < RUSTYFILE_* env < CLI args
     pub fn load() -> anyhow::Result<Self> {
-        let cli = CliArgs::parse();
+        Self::load_from(&CliArgs::parse(), Path::new("config.toml"))
+    }
 
+    fn load_from(cli: &CliArgs, config_file: &Path) -> anyhow::Result<Self> {
         let mut figment = Figment::new()
             .merge(Serialized::defaults(Self::default()))
-            .merge(toml_layer("config.toml"))
+            .merge(toml_layer(&config_file.to_string_lossy()))
             .merge(Env::prefixed("RUSTYFILE_").lowercase(false));
 
         macro_rules! merge_opt {
@@ -379,6 +404,7 @@ impl AppConfig {
             setup_timeout_minutes,
             cors_origins,
             max_upload_bytes,
+            max_file_bytes,
             max_password_length,
             max_listing_items,
             trusted_proxies,
@@ -392,9 +418,17 @@ impl AppConfig {
             trash_retention_days,
             max_versions_per_file,
             version_retention_days,
+            dav_enabled,
+            dav_allow_insecure,
         );
 
-        let config: Self = figment.extract()?;
+        let mut config: Self = figment.extract()?;
+        if config.cache_dir.is_empty() {
+            config.cache_dir = Path::new(&config.data_dir)
+                .join("cache")
+                .to_string_lossy()
+                .into_owned();
+        }
         Ok(config)
     }
 
@@ -403,6 +437,11 @@ impl AppConfig {
     }
 
     pub fn log_security_warnings(&self) {
+        if self.dav_enabled && self.dav_allow_insecure {
+            tracing::warn!(
+                "RUSTYFILE_DAV_ALLOW_INSECURE is set; WebDAV API tokens may cross the network unencrypted."
+            );
+        }
         if self.cors_origins.trim() == "*" || self.cors_origins.trim().is_empty() {
             tracing::warn!(
                 "CORS allows all origins (*). Set RUSTYFILE_CORS_ORIGINS for production."
@@ -422,5 +461,84 @@ impl AppConfig {
                 "RUSTYFILE_TRUSTED_PROXIES contains invalid IP addresses; those entries are ignored."
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    fn load(args: &[&str], toml: &str) -> AppConfig {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        std::fs::write(&file, toml).unwrap();
+        let cli = CliArgs::parse_from(std::iter::once("rustyfile").chain(args.iter().copied()));
+        AppConfig::load_from(&cli, &file).unwrap()
+    }
+
+    #[test]
+    fn loads_flat_config_file() {
+        assert_eq!(load(&[], "port = 18766\n").port, 18766);
+    }
+
+    #[test]
+    fn loads_example_config_file() {
+        let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("config.toml.example");
+        assert!(example.is_file());
+        let cli = CliArgs::parse_from(["rustyfile"]);
+        let config = AppConfig::load_from(&cli, &example).unwrap();
+        assert_eq!(config.port, 8080);
+        assert_eq!(config.data_dir, "./rustyfile-data");
+    }
+
+    #[test]
+    fn max_file_bytes_defaults_to_unlimited_and_is_settable() {
+        assert_eq!(load(&[], "").max_file_bytes, 0);
+        assert_eq!(load(&[], "max_file_bytes = 7\n").max_file_bytes, 7);
+        let config = load(&["--max-file-bytes", "9"], "max_file_bytes = 7\n");
+        assert_eq!(config.max_file_bytes, 9);
+
+        let command = CliArgs::command();
+        let arg = command
+            .get_arguments()
+            .find(|a| a.get_id() == "max_file_bytes")
+            .unwrap();
+        assert_eq!(
+            arg.get_env().and_then(|e| e.to_str()),
+            Some("RUSTYFILE_MAX_FILE_BYTES")
+        );
+    }
+
+    #[test]
+    fn webdav_is_off_unless_enabled() {
+        let config = load(&[], "");
+        assert!(!config.dav_enabled && !config.dav_allow_insecure);
+        assert!(load(&[], "dav_enabled = true\n").dav_enabled);
+        assert!(load(&["--dav-allow-insecure", "true"], "").dav_allow_insecure);
+    }
+
+    #[test]
+    fn cache_dir_follows_data_dir_unless_set() {
+        let derived = |data: &str| Path::new(data).join("cache").to_string_lossy().into_owned();
+
+        assert_eq!(load(&[], "").cache_dir, derived("./rustyfile-data"));
+        assert_eq!(
+            load(&[], "data_dir = \"/config\"\n").cache_dir,
+            derived("/config")
+        );
+        assert_eq!(
+            load(&["--data-dir", "/other"], "").cache_dir,
+            derived("/other")
+        );
+        let config = load(&["--data-dir", "/config"], "cache_dir = \"/scratch\"\n");
+        assert_eq!(config.cache_dir, "/scratch");
+    }
+
+    #[test]
+    fn no_upload_extensions_are_blocked_by_default() {
+        assert_eq!(load(&[], "").blocked_upload_extensions, "");
+        let config = load(&["--blocked-upload-extensions", ".exe,.sh"], "");
+        assert_eq!(config.blocked_upload_extensions, ".exe,.sh");
     }
 }

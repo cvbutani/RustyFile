@@ -96,6 +96,19 @@ Tests (`tests/`), fixtures, `tmp-data/`, `test-data/` and `tmp-debug-tokens/` do
   - I15 JWT signing secret and database live in the operator-controlled data directory with restrictive handling. Enforced: `src/state.rs` and `src/main.rs` initialization.
 - sinks: config deserialization, secret generation/storage, bind address, file permissions, CI workflow shell steps
 
+### S6 WebDAV (`/dav`, off by default)
+- paths: `src/api/dav.rs`, `src/api/dav/**`, `src/services/ops.rs`
+- reached by: P1 (transport, origin and sign-in checks only), P2, and P3 through a token
+- input: every method, request and `Destination` paths, `If`, `Lock-Token`, `Depth` and `Overwrite` headers, XML bodies, upload bytes
+- invariants:
+  - I16 Every method needs an API token as the Basic password; passwords, session tokens and cookies are refused. Enforced: `handle`, `authenticate`.
+  - I17 Plain HTTP is refused before credentials are read, except from loopback or behind a trusted TLS proxy, unless `dav_allow_insecure`. Enforced: `is_secure`.
+  - I18 Requests with `Origin` or a cross-site or same-site `Sec-Fetch-Site` are refused; the router is outside CORS and `verify_origin`. Enforced: `handle`.
+  - I19 Paths are decoded once, `..` and encoded separators are refused, and nothing resolves outside the root. Enforced: `segments`, `resolve`.
+  - I20 XML bodies are size-bounded and DTDs refused; PROPFIND output and lock owners are capped. Enforced: `read_xml_body`, `xml::parse`, `propfind`, `lock`.
+  - I21 Conditions and locks are checked under the same mutex that covers the change. Locks bind WebDAV requests only. Enforced: `Dav::writes`.
+- sinks: filesystem writes, moves, copies and deletes, XML responses, file responses (attachment, `Content-Security-Policy: sandbox`)
+
 ## Global invariants
 - G1 Every authenticated API handler operates only on the configured owner's resources under the configured root; no cross-root access exists. Enforced: `src/services/file_ops.rs`, `src/api/mod.rs` router.
 - G2 Error responses are JSON `{ "error": ... }` and do not disclose secrets or host paths. Enforced: `src/error.rs`.

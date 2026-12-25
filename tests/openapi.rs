@@ -27,6 +27,12 @@ const EXPECTED_ROUTES: &[(&str, &[&str])] = &[
     ("/api/archive/extract", &["post"]),
     ("/api/events", &["get"]),
     ("/api/openapi.json", &["get"]),
+    ("/api/system/disk", &["get"]),
+    ("/api/ops/copy", &["post"]),
+    ("/api/ops/move", &["post"]),
+    ("/api/ops/delete", &["post"]),
+    ("/api/trash", &["get", "delete"]),
+    ("/api/trash/restore", &["post"]),
 ];
 
 #[test]

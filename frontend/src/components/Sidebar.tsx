@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react'
 import { NavLink } from 'react-router'
-import { Folder, HardDrive, Settings, Trash } from 'iconoir-react'
+import { Clock, Folder, Settings, Star, Trash } from 'iconoir-react'
 import { api } from '../api/client'
 import type { DirListing } from '../lib/types'
 import Brand from './Brand'
-import { ledgerLabel, meta } from '../lib/ui'
+import StorageMeter from './StorageMeter'
+import { ledgerLabel } from '../lib/ui'
 
 const linkClass = ({ isActive }: { isActive: boolean }) =>
   `flex items-center gap-3 h-11 px-3 rounded-full text-[15px] font-medium transition ${
@@ -51,6 +52,14 @@ export default function Sidebar() {
           <Folder width={20} height={20} strokeWidth={1.8} />
           Files
         </NavLink>
+        <NavLink to="/favorites" className={linkClass}>
+          <Star width={20} height={20} strokeWidth={1.8} />
+          Favorites
+        </NavLink>
+        <NavLink to="/recent" className={linkClass}>
+          <Clock width={20} height={20} strokeWidth={1.8} />
+          Recent
+        </NavLink>
         <NavLink to="/trash" className={linkClass}>
           <Trash width={20} height={20} strokeWidth={1.8} />
           Trash
@@ -69,20 +78,7 @@ export default function Sidebar() {
         ))}
       </nav>
 
-      {/* TODO: wire to /api/system/info when available */}
-      <div className="px-5 py-4 border-t border-rule">
-        <div className="flex items-center justify-between mb-2">
-          <div className="flex items-center gap-2 text-ink-2">
-            <HardDrive width={14} height={14} strokeWidth={1.8} />
-            <span className={ledgerLabel}>Storage</span>
-          </div>
-          <span className={meta}>--%</span>
-        </div>
-        <div className="h-1.5 w-full rounded-[2px] bg-sunken">
-          <div className="h-full rounded-[2px] bg-accent" style={{ width: '0%' }} />
-        </div>
-        <p className={`${meta} mt-1.5`}>-- / --</p>
-      </div>
+      <StorageMeter />
     </div>
   )
 }

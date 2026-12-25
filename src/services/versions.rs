@@ -81,6 +81,30 @@ pub async fn snapshot(
     Ok(())
 }
 
+/// Paths with history at `from`, or below it, whose file is there now.
+pub(crate) async fn live_version_paths(
+    pool: &Pool,
+    canonical_root: &Path,
+    from: &str,
+) -> Result<Vec<String>, AppError> {
+    let paths = version_repo::distinct_paths(pool).await?;
+    Ok(crate::services::file_ops::live_under(canonical_root, paths, from).await)
+}
+
+/// Carries the history of `paths`, taken from [`live_version_paths`], over to
+/// `to` after a rename. History already stored at a destination path is kept
+/// and the moved versions are numbered after it.
+pub(crate) async fn move_path_versions(
+    pool: &Pool,
+    paths: Vec<String>,
+    from: &str,
+    to: &str,
+) -> Result<(), AppError> {
+    let _guard = BLOB_LOCK.lock().await;
+    let moves = crate::services::file_ops::rekeyed(paths, from, to);
+    version_repo::move_paths(pool, moves).await
+}
+
 /// Deletes version rows for a path tree and removes now-unreferenced blobs
 /// while holding the same lock as snapshot/prune.
 pub(crate) async fn purge_path_versions(
@@ -159,11 +183,7 @@ pub async fn restore(
     let tmp = target.with_file_name(format!(".rustyfile_tmp_{}", uuid::Uuid::new_v4()));
     {
         let mut src = tokio::fs::File::open(&source).await.map_err(AppError::Io)?;
-        let mut opts = tokio::fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        opts.mode(0o600);
-        let mut dst = opts.open(&tmp).await.map_err(AppError::Io)?;
+        let mut dst = crate::services::file_ops::create_replacement(&tmp, &target).await?;
         tokio::io::copy(&mut src, &mut dst)
             .await
             .map_err(AppError::Io)?;

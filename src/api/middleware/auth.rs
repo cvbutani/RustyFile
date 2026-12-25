@@ -68,46 +68,53 @@ pub(crate) async fn authenticate_headers(
     headers: &HeaderMap,
 ) -> Result<(user_repo::User, Principal), AppError> {
     let token = extract_token(headers)?;
-    let media_epoch = state.media_secret_epoch();
 
     // API tokens are opaque random strings; session tokens are JWTs. The
     // prefix tells them apart without attempting both validations.
-    let (user, principal) = if token.starts_with(token_repo::TOKEN_PREFIX) {
-        let now = chrono::Utc::now().timestamp();
-        let hash = token_repo::hash_token(&token);
-        let api_token = token_repo::find_valid_by_hash(&state.db, &hash, now)
-            .await?
-            .ok_or_else(|| AppError::Unauthorized("Invalid or expired API token".into()))?;
+    if token.starts_with(token_repo::TOKEN_PREFIX) {
+        return authenticate_api_token(state, &token).await;
+    }
+    let media_epoch = state.media_secret_epoch();
+    let (claims, user) = crate::api::auth::validate_session_token(state, &token).await?;
 
-        token_repo::touch_last_used(&state.db, api_token.id, now).await?;
+    Ok((
+        user,
+        Principal::Jwt {
+            sid: claims.sid,
+            jti: claims.jti,
+            media_epoch,
+            expires_at: claims.exp,
+        },
+    ))
+}
 
-        let user = user_repo::find_by_id(&state.db, api_token.user_id)
-            .await?
-            .ok_or_else(|| AppError::Unauthorized("User not found".into()))?;
+/// Validates a personal API token and records its use. Shared with WebDAV,
+/// which receives the token as a Basic password.
+pub(crate) async fn authenticate_api_token(
+    state: &AppState,
+    token: &str,
+) -> Result<(user_repo::User, Principal), AppError> {
+    let media_epoch = state.media_secret_epoch();
+    let now = chrono::Utc::now().timestamp();
+    let hash = token_repo::hash_token(token);
+    let api_token = token_repo::find_valid_by_hash(&state.db, &hash, now)
+        .await?
+        .ok_or_else(|| AppError::Unauthorized("Invalid or expired API token".into()))?;
 
-        (
-            user,
-            Principal::ApiToken {
-                id: api_token.id,
-                media_epoch,
-                expires_at: api_token.expires_at.map(|at| at.max(0) as u64),
-            },
-        )
-    } else {
-        let (claims, user) = crate::api::auth::validate_session_token(state, &token).await?;
+    token_repo::touch_last_used(&state.db, api_token.id, now).await?;
 
-        (
-            user,
-            Principal::Jwt {
-                sid: claims.sid,
-                jti: claims.jti,
-                media_epoch,
-                expires_at: claims.exp,
-            },
-        )
-    };
+    let user = user_repo::find_by_id(&state.db, api_token.user_id)
+        .await?
+        .ok_or_else(|| AppError::Unauthorized("User not found".into()))?;
 
-    Ok((user, principal))
+    Ok((
+        user,
+        Principal::ApiToken {
+            id: api_token.id,
+            media_epoch,
+            expires_at: api_token.expires_at.map(|at| at.max(0) as u64),
+        },
+    ))
 }
 
 /// Re-checks that the credential behind an established request (e.g. a
@@ -115,7 +122,10 @@ pub(crate) async fn authenticate_headers(
 pub(crate) async fn principal_is_active(state: &AppState, principal: &Principal) -> bool {
     let now = chrono::Utc::now().timestamp();
     match principal {
-        Principal::Jwt { sid, jti, .. } => session_repo::is_current(&state.db, sid, jti, now)
+        // The request proved the current key when it arrived. A refresh since
+        // then rotates the key but leaves the session alive; only revocation or
+        // expiry ends it.
+        Principal::Jwt { sid, .. } => session_repo::is_active(&state.db, sid, now)
             .await
             .unwrap_or(false),
         Principal::ApiToken { id, .. } => token_repo::is_active_by_id(&state.db, *id, now)

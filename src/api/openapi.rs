@@ -16,8 +16,8 @@ use utoipa::{Modify, OpenApi};
 
 use crate::api::middleware::auth::require_auth;
 use crate::api::{
-    archive, auth, changes, download, events, favorites, files, health, hls, media, search, setup,
-    system, thumbs, tokens, trash, tus, versions,
+    archive, auth, changes, download, events, favorites, files, health, hls, media, ops, search,
+    setup, system, thumbs, tokens, trash, tus, versions,
 };
 use crate::services::file_ops;
 use crate::services::search_index::{FileType, SearchHit, SearchResults, SearchScope};
@@ -77,6 +77,9 @@ impl Modify for SecurityAddon {
         files::create,
         files::remove,
         files::rename_item,
+        ops::copy_items,
+        ops::move_items,
+        ops::delete_items,
         search::search,
         changes::list_changes,
         favorites::list_favorites,
@@ -84,9 +87,12 @@ impl Modify for SecurityAddon {
         favorites::remove_favorite,
         favorites::list_recent,
         system::system_stats,
+        system::disk_space,
         trash::list_trash,
         trash::restore_entry,
         trash::purge_entry,
+        trash::restore_entries,
+        trash::empty_trash,
         versions::list_versions,
         versions::download_version,
         versions::restore_version,
@@ -134,6 +140,11 @@ impl Modify for SecurityAddon {
         files::CreateBody,
         files::CreateKind,
         files::RenameBody,
+        ops::Conflict,
+        ops::BulkTransferRequest,
+        ops::BulkDeleteRequest,
+        ops::BulkItemResult,
+        ops::BulkResponse,
         SearchResults,
         SearchHit,
         SearchScope,
@@ -148,8 +159,12 @@ impl Modify for SecurityAddon {
         favorites::RecentEntry,
         favorites::RecentResponse,
         system::SystemStats,
+        system::DiskSpace,
         trash::TrashListResponse,
         trash::RestoreResponse,
+        trash::BulkRestoreRequest,
+        trash::TrashItemResult,
+        trash::TrashBulkResponse,
         crate::db::trash_repo::TrashEntry,
         versions::VersionListResponse,
         versions::RestoreVersionResponse,

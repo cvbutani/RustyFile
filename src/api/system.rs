@@ -1,7 +1,8 @@
 //! System information: storage usage across the served root and the internal
-//! data/cache directories.
+//! data/cache directories, plus free space on the served root's filesystem.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use axum::extract::State;
 use axum::middleware;
@@ -14,8 +15,21 @@ use crate::db;
 use crate::error::AppError;
 use crate::state::AppState;
 
+/// Space on the filesystem holding the served root. Both fields are omitted
+/// when that filesystem cannot report them.
+#[derive(Debug, Default, Serialize, utoipa::ToSchema)]
+pub(crate) struct DiskSpace {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    disk_total_bytes: Option<u64>,
+    /// Space still available to the server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    disk_free_bytes: Option<u64>,
+}
+
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub(crate) struct SystemStats {
+    #[serde(flatten)]
+    disk: DiskSpace,
     /// Files under the served root.
     files: u64,
     directories: u64,
@@ -61,6 +75,40 @@ fn walk_tree(root: &Path) -> TreeStats {
     stats
 }
 
+/// Reads the space on the filesystem holding `root`, off the async runtime.
+async fn read_disk_space(root: Arc<PathBuf>) -> Result<DiskSpace, AppError> {
+    let stats = tokio::task::spawn_blocking(move || fs4::statvfs(root.as_path()))
+        .await
+        .map_err(|e| AppError::Internal(format!("disk space task failed: {e}")))?;
+
+    Ok(match stats {
+        Ok(stats) => DiskSpace {
+            disk_total_bytes: Some(stats.total_space()),
+            disk_free_bytes: Some(stats.available_space()),
+        },
+        Err(e) => {
+            tracing::warn!("Cannot read disk space: {e}");
+            DiskSpace::default()
+        }
+    })
+}
+
+/// Disk space only. Unlike `/stats` it walks no files, so it is cheap enough
+/// to call on every page load.
+#[utoipa::path(
+    get,
+    path = "/api/system/disk",
+    tag = "system",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 200, body = DiskSpace),
+        (status = 401, body = crate::api::openapi::ErrorBody),
+    )
+)]
+pub(crate) async fn disk_space(State(state): State<AppState>) -> Result<Json<DiskSpace>, AppError> {
+    Ok(Json(read_disk_space(state.canonical_root.clone()).await?))
+}
+
 #[utoipa::path(
     get,
     path = "/api/system/stats",
@@ -86,8 +134,8 @@ pub(crate) async fn system_stats(
     .await?;
 
     let root = state.canonical_root.clone();
-    let data_dir = std::path::PathBuf::from(&state.config.data_dir);
-    let cache_dir = std::path::PathBuf::from(&state.config.cache_dir);
+    let data_dir = PathBuf::from(&state.config.data_dir);
+    let cache_dir = PathBuf::from(&state.config.cache_dir);
     let db_path = state.config.db_path();
 
     let (root_stats, trash_stats, versions_stats, thumbs_stats, db_bytes) =
@@ -103,7 +151,10 @@ pub(crate) async fn system_stats(
         .await
         .map_err(|e| AppError::Internal(format!("stats task failed: {e}")))?;
 
+    let disk = read_disk_space(state.canonical_root.clone()).await?;
+
     Ok(Json(SystemStats {
+        disk,
         files: root_stats.files,
         directories: root_stats.directories,
         total_bytes: root_stats.bytes,
@@ -119,5 +170,6 @@ pub(crate) async fn system_stats(
 pub fn routes(state: AppState) -> Router<AppState> {
     Router::new()
         .route("/stats", get(system_stats))
+        .route("/disk", get(disk_space))
         .route_layer(middleware::from_fn_with_state(state, require_auth))
 }

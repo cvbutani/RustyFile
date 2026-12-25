@@ -484,7 +484,7 @@ pub(crate) struct DeleteQuery {
 
 /// Enforces `If-Match` / `If-None-Match` against the current file entity.
 /// `metadata` is `None` when the path does not exist.
-fn check_preconditions(
+pub(crate) fn check_preconditions(
     headers: &HeaderMap,
     metadata: Option<&std::fs::Metadata>,
 ) -> Result<(), AppError> {
@@ -549,7 +549,20 @@ pub(crate) async fn remove(
     headers: HeaderMap,
 ) -> Result<Json<MutationResponse>, AppError> {
     require_fresh_principal(&state, &principal).await?;
-    let resolved = file_ops::safe_resolve(&state.canonical_root, &user_path)?;
+    let permanent = query.permanent.unwrap_or(false);
+    let message = remove_path(&state, &user_path, permanent, &headers).await?;
+    Ok(Json(MutationResponse { message }))
+}
+
+/// Trashes or permanently deletes one item, with its bookkeeping. Returns the
+/// message for the client. The caller has already checked the principal.
+pub(crate) async fn remove_path(
+    state: &AppState,
+    user_path: &str,
+    permanent: bool,
+    headers: &HeaderMap,
+) -> Result<String, AppError> {
+    let resolved = file_ops::safe_resolve(&state.canonical_root, user_path)?;
     if resolved == *state.canonical_root {
         return Err(AppError::Forbidden(
             "Cannot remove the root directory".into(),
@@ -561,10 +574,9 @@ pub(crate) async fn remove(
     let metadata = tokio::fs::metadata(&resolved)
         .await
         .map_err(|_| AppError::NotFound("Path not found".into()))?;
-    check_preconditions(&headers, Some(&metadata))?;
+    check_preconditions(headers, Some(&metadata))?;
     let is_dir = metadata.is_dir();
 
-    let permanent = query.permanent.unwrap_or(false);
     let message = if permanent {
         file_ops::delete(&state.canonical_root, &resolved).await?;
         if let Err(e) = crate::services::versions::purge_path_versions(
@@ -598,7 +610,7 @@ pub(crate) async fn remove(
     change_log::record_best_effort(&state.db, &rel_path, ChangeKind::Deleted, None).await;
 
     // Drop cached HLS sources/segments for the removed file or tree.
-    crate::api::hls::evict_hls_sources(&state, &resolved, is_dir).await;
+    crate::api::hls::evict_hls_sources(state, &resolved, is_dir).await;
 
     let indexer = state.search_indexer.clone();
     let idx_path = rel_path;
@@ -610,7 +622,7 @@ pub(crate) async fn remove(
         }
     });
 
-    Ok(Json(MutationResponse { message }))
+    Ok(message)
 }
 
 #[utoipa::path(
@@ -637,11 +649,39 @@ pub(crate) async fn rename_item(
     Json(body): Json<RenameBody>,
 ) -> Result<Json<MutationResponse>, AppError> {
     require_fresh_principal(&state, &principal).await?;
-    let from = file_ops::safe_resolve(&state.canonical_root, &user_path)?;
-    let to = file_ops::safe_resolve(&state.canonical_root, &body.destination)?;
+    rename_path(
+        &state,
+        &user_path,
+        &body.destination,
+        body.overwrite,
+        &headers,
+    )
+    .await?;
+    Ok(Json(MutationResponse {
+        message: format!("Renamed {user_path} -> {}", body.destination),
+    }))
+}
+
+/// Renames or moves one item, with its bookkeeping. The caller has already
+/// checked the principal.
+pub(crate) async fn rename_path(
+    state: &AppState,
+    user_path: &str,
+    destination: &str,
+    overwrite: bool,
+    headers: &HeaderMap,
+) -> Result<(), AppError> {
+    let from = file_ops::safe_resolve(&state.canonical_root, user_path)?;
+    let to = file_ops::safe_resolve(&state.canonical_root, destination)?;
     if to == *state.canonical_root || from == *state.canonical_root {
         return Err(AppError::Forbidden(
             "Cannot rename the root directory".into(),
+        ));
+    }
+    let to = file_ops::case_only_target(&from, to, destination);
+    if to != from && to.starts_with(&from) {
+        return Err(AppError::BadRequest(
+            "Cannot move a folder into itself".into(),
         ));
     }
     if let Some(name) = to.file_name().and_then(|n| n.to_str()) {
@@ -657,9 +697,39 @@ pub(crate) async fn rename_item(
     let metadata = tokio::fs::symlink_metadata(&from)
         .await
         .map_err(|_| AppError::NotFound("Path not found".into()))?;
-    check_preconditions(&headers, Some(&metadata))?;
+    check_preconditions(headers, Some(&metadata))?;
 
-    file_ops::rename(&from, &to, body.overwrite).await?;
+    // Which metadata belongs to live files can only be told before the rename.
+    let root = &state.canonical_root;
+    let favorites = crate::api::favorites::live_favorites(&state.db, root, &old_rel)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!(from = %old_rel, "Failed to read favorites: {e}");
+            Vec::new()
+        });
+    let versioned = crate::services::versions::live_version_paths(&state.db, root, &old_rel)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!(from = %old_rel, "Failed to read versioned paths: {e}");
+            Vec::new()
+        });
+
+    file_ops::rename(&from, &to, overwrite).await?;
+
+    // The rename has happened, so a metadata failure is logged, not returned.
+    if old_rel != new_rel {
+        if let Err(e) =
+            crate::api::favorites::move_favorites(&state.db, favorites, &old_rel, &new_rel).await
+        {
+            tracing::warn!(from = %old_rel, to = %new_rel, "Failed to move favorites: {e}");
+        }
+        if let Err(e) =
+            crate::services::versions::move_path_versions(&state.db, versioned, &old_rel, &new_rel)
+                .await
+        {
+            tracing::warn!(from = %old_rel, to = %new_rel, "Failed to move versions: {e}");
+        }
+    }
 
     if let Some(parent) = from.parent() {
         let key = parent.to_string_lossy().into_owned();
@@ -672,7 +742,7 @@ pub(crate) async fn rename_item(
 
     change_log::record_best_effort(&state.db, &new_rel, ChangeKind::Renamed, Some(&old_rel)).await;
 
-    crate::api::hls::evict_hls_sources(&state, &from, from_is_dir).await;
+    crate::api::hls::evict_hls_sources(state, &from, from_is_dir).await;
 
     let indexer = state.search_indexer.clone();
     let old_path = old_rel;
@@ -681,9 +751,7 @@ pub(crate) async fn rename_item(
         let _ = indexer.rename_prefix(&old_path, &new_path).await;
     });
 
-    Ok(Json(MutationResponse {
-        message: format!("Renamed {user_path} -> {}", body.destination),
-    }))
+    Ok(())
 }
 
 pub fn routes(state: AppState) -> Router<AppState> {

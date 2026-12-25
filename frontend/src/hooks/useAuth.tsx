@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import type { ReactNode } from 'react'
 import { api } from '../api/client'
+import { markRefreshed, startKeepAlive, withSessionLock } from '../lib/session'
 import type { User, AuthResponse, SetupStatus } from '../lib/types'
 import { AuthContext } from './auth-context'
 
@@ -22,7 +23,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (!status.setup_required) {
           // Attempt refresh — the HttpOnly cookie carries the session.
           try {
-            const res = await api.post<AuthResponse>('/api/auth/refresh')
+            const res = await api.refreshSession()
             setUser(res.user)
           } catch {
             // No valid session
@@ -41,12 +42,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
+  const signedIn = user !== null
+  useEffect(() => {
+    if (!signedIn) return
+    return startKeepAlive(
+      () => api.post('/api/auth/refresh'),
+      () => setUser(null),
+    )
+  }, [signedIn])
+
   const login = useCallback(
     async (username: string, password: string) => {
       const res = await api.post<AuthResponse>('/api/auth/login', {
         username,
         password,
       })
+      markRefreshed()
       setUser(res.user)
       setSetupRequired(false)
     },
@@ -60,6 +71,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         password,
         password_confirm: password,
       })
+      markRefreshed()
       setUser(res.user)
       setSetupRequired(false)
     },
@@ -68,7 +80,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(() => {
     setUser(null)
-    api.post('/api/auth/logout').catch((err) => {
+    // After any refresh in flight, or its new cookie would outlive the logout.
+    withSessionLock(() => api.post('/api/auth/logout')).catch((err) => {
       if (import.meta.env.DEV) console.warn('Logout request failed:', err)
     })
   }, [])

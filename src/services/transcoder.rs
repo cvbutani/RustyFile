@@ -1,15 +1,29 @@
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::Arc;
 
 use tokio::sync::Semaphore;
 
 const HASH_PREFIX_LEN: usize = 24;
+/// Part of every source key. Change it whenever the ffmpeg output changes, so
+/// segments cached on disk or by browsers are not mixed with new ones.
+const SEGMENT_FORMAT: &[u8] = b"ts-offset-1";
 /// Upper bound on a playable duration (24 hours) so a crafted container
 /// duration cannot force a multi-gigabyte playlist allocation.
 const MAX_PLAYLIST_DURATION_SECS: f64 = 24.0 * 60.0 * 60.0;
 const PROBE_TIMEOUT_SECS: u64 = 30;
 const SEGMENT_TIMEOUT_SECS: u64 = 120;
+const MAX_LOGGED_STDERR_CHARS: usize = 512;
+
+/// Cuts on a character boundary: stderr repeats file names, which need not be ASCII.
+fn stderr_excerpt(stderr: &[u8]) -> String {
+    String::from_utf8_lossy(stderr)
+        .chars()
+        .take(MAX_LOGGED_STDERR_CHARS)
+        .collect()
+}
+
 /// Container demuxers ffmpeg may use on user files. Playlist and manifest
 /// demuxers (`hls`, `concat`, `dash`, ...) are left out on purpose: they open
 /// other files named inside the input, which would escape the storage root.
@@ -42,12 +56,12 @@ async fn run_with_timeout(
     mut cmd: tokio::process::Command,
     secs: u64,
 ) -> Result<std::process::Output, TranscodeError> {
-    cmd.kill_on_drop(true);
-    // `spawn` inherits the parent's streams unless told otherwise, which would
-    // leave the captured output empty.
-    cmd.stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+    // `wait_with_output` drains both pipes while it waits, so a chatty child
+    // cannot block on a full one.
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     let child = cmd.spawn().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             TranscodeError::FfmpegNotFound
@@ -121,11 +135,7 @@ impl HlsTranscoder {
         let output = run_with_timeout(cmd, PROBE_TIMEOUT_SECS).await?;
 
         if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            tracing::error!(
-                "ffprobe failed: {}",
-                stderr.chars().take(512).collect::<String>()
-            );
+            tracing::error!("ffprobe failed: {}", stderr_excerpt(&output.stderr));
             return Err(TranscodeError::ProbeFailed);
         }
 
@@ -154,6 +164,7 @@ impl VideoTranscoder for HlsTranscoder {
         let mut hasher = blake3::Hasher::new();
         hasher.update(source.to_string_lossy().as_bytes());
         hasher.update(&mtime.to_le_bytes());
+        hasher.update(SEGMENT_FORMAT);
 
         Ok(hasher.finalize().to_hex()[..HASH_PREFIX_LEN].to_string())
     }
@@ -237,7 +248,7 @@ impl VideoTranscoder for HlsTranscoder {
             let tmp_path =
                 key_dir.join(format!(".{segment_index}.{}.tmp.ts", uuid::Uuid::new_v4()));
             let mut cmd = tokio::process::Command::new("ffmpeg");
-            cmd.args(["-y", "-ss", &format!("{start_time}")])
+            cmd.args(["-v", "error", "-y", "-ss", &format!("{start_time}")])
                 .args(INPUT_RESTRICTIONS)
                 .arg("-i")
                 .arg(ffmpeg_path(source).as_os_str())
@@ -254,6 +265,13 @@ impl VideoTranscoder for HlsTranscoder {
                     "aac",
                     "-b:a",
                     "128k",
+                    // Each segment is a separate run: place it on the source's
+                    // timeline. Left enabled, the negative-timestamp shift
+                    // would move segment 0 alone.
+                    "-output_ts_offset",
+                    &format!("{start_time}"),
+                    "-avoid_negative_ts",
+                    "disabled",
                     "-f",
                     "mpegts",
                 ])
@@ -266,10 +284,9 @@ impl VideoTranscoder for HlsTranscoder {
                 }
             };
             if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr);
                 tracing::error!(
                     "ffmpeg transcode failed: {}",
-                    stderr.chars().take(512).collect::<String>()
+                    stderr_excerpt(&output.stderr)
                 );
                 let _ = tokio::fs::remove_file(&tmp_path).await;
                 return Err(TranscodeError::TranscodeFailed);
@@ -384,6 +401,150 @@ mod tests {
         let res = run_with_timeout(cmd, 0).await;
         assert!(matches!(res, Err(TranscodeError::ProbeFailed)));
         assert!(start.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    /// Callers parse stdout and log stderr. Both must be captured, and output
+    /// far beyond a pipe buffer must not stall the child.
+    #[tokio::test]
+    async fn run_with_timeout_captures_large_output() {
+        #[cfg(windows)]
+        let cmd = {
+            let mut c = tokio::process::Command::new("cmd");
+            c.args([
+                "/C",
+                "for /L %i in (1,1,5000) do @(echo 0123456789012345678901234567890123456789& echo 0123456789012345678901234567890123456789>&2)",
+            ]);
+            c
+        };
+        #[cfg(not(windows))]
+        let cmd = {
+            let mut c = tokio::process::Command::new("sh");
+            c.args([
+                "-c",
+                "i=0; while [ $i -lt 5000 ]; do echo 0123456789012345678901234567890123456789; echo 0123456789012345678901234567890123456789 >&2; i=$((i+1)); done",
+            ]);
+            c
+        };
+        let output = run_with_timeout(cmd, 60).await.unwrap();
+        assert!(output.stdout.len() >= 200_000);
+        assert!(output.stderr.len() >= 200_000);
+    }
+
+    #[tokio::test]
+    async fn run_with_timeout_stops_the_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("survived");
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = tokio::process::Command::new("cmd");
+            c.args(["/C", "ping -n 3 127.0.0.1 >NUL && echo x>survived"]);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut c = tokio::process::Command::new("sh");
+            c.args(["-c", "sleep 2 && echo x>survived"]);
+            c
+        };
+        cmd.current_dir(dir.path());
+        assert!(run_with_timeout(cmd, 1).await.is_err());
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        assert!(!marker.exists());
+    }
+
+    #[tokio::test]
+    async fn playlist_reads_the_probed_duration() {
+        if std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .output()
+            .is_err()
+        {
+            eprintln!("skipped: ffmpeg is not installed");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("clip.mp4");
+        let generated = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i", "testsrc=d=6:s=160x120"])
+            .args(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
+            .arg(&source)
+            .status()
+            .unwrap();
+        assert!(generated.success());
+
+        let transcoder = HlsTranscoder::new(dir.path().join("hls"), 1, 2);
+        let playlist = transcoder.playlist(&source, "key").await.unwrap();
+
+        assert_eq!(playlist.matches("#EXTINF").count(), 3, "{playlist}");
+    }
+
+    #[test]
+    fn source_key_retires_segments_cached_by_the_old_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("a.mp4");
+        std::fs::write(&source, b"x").unwrap();
+        let mtime = std::fs::metadata(&source)
+            .unwrap()
+            .modified()
+            .unwrap()
+            .duration_since(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let mut old = blake3::Hasher::new();
+        old.update(source.to_string_lossy().as_bytes());
+        old.update(&mtime.to_le_bytes());
+
+        let transcoder = HlsTranscoder::new(dir.path().to_path_buf(), 1, 10);
+        let key = transcoder.source_key(&source).unwrap();
+
+        assert_ne!(key, old.finalize().to_hex()[..HASH_PREFIX_LEN]);
+    }
+
+    fn start_time(segment: &Path, stream: &str) -> f64 {
+        let output = std::process::Command::new("ffprobe")
+            .args(["-v", "error", "-select_streams", stream])
+            .args(["-show_entries", "stream=start_time", "-of", "csv=p=0"])
+            .arg(segment)
+            .output()
+            .unwrap();
+        // MPEG-TS lists a stream once per program and once on its own.
+        String::from_utf8_lossy(&output.stdout)
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .find_map(|field| field.parse().ok())
+            .unwrap()
+    }
+
+    /// Players place a segment by its timestamps, so segment N must start N
+    /// segment durations after segment 0.
+    #[tokio::test]
+    async fn segments_share_one_timeline() {
+        if std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .output()
+            .is_err()
+        {
+            eprintln!("skipped: ffmpeg is not installed");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("clip.mp4");
+        let generated = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i", "testsrc=d=6:s=160x120"])
+            .args(["-f", "lavfi", "-i", "sine=d=6", "-shortest"])
+            .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac"])
+            .arg(&source)
+            .status()
+            .unwrap();
+        assert!(generated.success());
+
+        let transcoder = HlsTranscoder::new(dir.path().join("hls"), 1, 2);
+        let first = transcoder.segment(&source, "key", 0).await.unwrap();
+        let third = transcoder.segment(&source, "key", 2).await.unwrap();
+
+        for stream in ["v:0", "a:0"] {
+            let gap = start_time(&third, stream) - start_time(&first, stream);
+            assert!((gap - 4.0).abs() < 0.005, "{stream}: {gap}");
+        }
     }
 }
 

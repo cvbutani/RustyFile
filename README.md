@@ -75,6 +75,10 @@ docker run -d \
 # Visit http://localhost:3060
 ```
 
+The container runs as UID 1000. A host directory mounted at `/data` or `/config` must be writable by that user (`sudo chown -R 1000:1000 /path/to/your/files`); create it first, or Docker creates it owned by root. Named volumes need no setup.
+
+The auth cookie is `Secure` by default. To sign in over plain HTTP from another machine, set `-e RUSTYFILE_SECURE_COOKIE=false`, or put a TLS reverse proxy in front.
+
 ### Docker Compose
 
 ```yaml
@@ -113,6 +117,42 @@ RustyFile is a single-owner drive designed to back a custom mobile app (the refe
 
 API tokens can browse and modify files, but cannot mint or manage tokens, change the password, or manage 2FA -- those require a web session (JWT).
 
+## WebDAV
+
+Set `RUSTYFILE_DAV_ENABLED=true` to mount the drive at `https://your-host/dav`.
+
+- **Sign-in:** Basic auth. The user name is ignored; the password is an API token (**Settings → API Tokens**). Your account password does not work.
+- **One token per device.** Tokens have no scopes: a WebDAV token can do everything an API token can. Revoke it to cut the device off.
+- **HTTPS is required.** Plain HTTP is accepted only from the same machine (`localhost`), or with `RUSTYFILE_DAV_ALLOW_INSECURE=true`, which sends the token unencrypted.
+
+**Windows**
+
+```bat
+net use Z: https://files.example.com/dav /user:me *
+```
+
+The `WebClient` service must be running. It limits files to about 50 MB by default; raise `FileSizeLimitInBytes` under `HKLM\SYSTEM\CurrentControlSet\Services\WebClient\Parameters` and restart the service. Windows sends Basic credentials only over HTTPS; do not change `BasicAuthLevel` to get around that.
+
+**macOS:** in Finder, choose **Go → Connect to Server** and enter `https://files.example.com/dav`.
+
+**rclone**
+
+```bash
+rclone config create drive webdav url=https://files.example.com/dav vendor=other user=me pass=rf_your_token --obscure
+rclone sync ./photos drive:photos --size-only
+```
+
+Modification times are not preserved. Use `--size-only` (misses edits that keep the size) or `--update --use-server-modtime`.
+
+**What to expect**
+
+- Deleted items, and anything a move or copy replaces, go to the trash. An overwritten file is kept as a version. macOS `._*` and `.DS_Store` files are removed for good.
+- Locks only bind other WebDAV clients, not the web UI or REST API, and are lost on restart.
+- Editors that save by renaming the original to a backup carry its history and favorite over to the backup name.
+- `max_file_bytes` limits uploads. `max_upload_bytes` does not apply.
+
+Behind a reverse proxy, allow the WebDAV methods, raise the body limit, keep the original `Host` header including any port (on a port other than 443, use `$http_host` in nginx, not `$host`), set `X-Forwarded-Proto`, and list the proxy in `RUSTYFILE_TRUSTED_PROXIES`. The nginx example under [Deployment](#deployment) does the headers.
+
 ## Configuration
 
 RustyFile uses layered configuration (highest priority wins):
@@ -129,20 +169,21 @@ CLI flags  >  Environment variables (RUSTYFILE_*)  >  config.toml  >  Defaults
 | `--port` | `RUSTYFILE_PORT` | `8080` | Listen port |
 | `--root` | `RUSTYFILE_ROOT` | `./data` | Directory to serve |
 | `--data-dir` | `RUSTYFILE_DATA_DIR` | `./rustyfile-data` | Database & state directory |
-| `--cache-dir` | `RUSTYFILE_CACHE_DIR` | `./rustyfile-data/cache` | Cache directory (thumbnails, TUS temp files, HLS segments) |
+| `--cache-dir` | `RUSTYFILE_CACHE_DIR` | `<data-dir>/cache` | Cache directory (thumbnails, TUS temp files, HLS segments) |
 | `--log-level` | `RUSTYFILE_LOG_LEVEL` | `info` | Log level (trace/debug/info/warn/error) |
 | `--log-format` | `RUSTYFILE_LOG_FORMAT` | `pretty` | Log format (`json` or `pretty`) |
 | `--jwt-expiry-hours` | `RUSTYFILE_JWT_EXPIRY_HOURS` | `2` | JWT token lifetime |
 | `--min-password-length` | `RUSTYFILE_MIN_PASSWORD_LENGTH` | `10` | Minimum password length |
 | `--max-password-length` | `RUSTYFILE_MAX_PASSWORD_LENGTH` | `128` | Maximum password length (Argon2 DoS protection) |
 | `--max-upload-bytes` | `RUSTYFILE_MAX_UPLOAD_BYTES` | `52428800` | Max request body size (50 MB) |
+| `--max-file-bytes` | `RUSTYFILE_MAX_FILE_BYTES` | `0` | Max size of a whole uploaded file (0 = unlimited) |
 | `--max-listing-items` | `RUSTYFILE_MAX_LISTING_ITEMS` | `10000` | Max items in directory listing |
 | `--setup-timeout-minutes` | `RUSTYFILE_SETUP_TIMEOUT_MINUTES` | `5` | Setup wizard timeout |
 | `--tus-expiry-hours` | `RUSTYFILE_TUS_EXPIRY_HOURS` | `24` | Hours before incomplete uploads expire |
 | `--cors-origins` | `RUSTYFILE_CORS_ORIGINS` | `same-origin` | Allowed CORS origins (comma-separated) |
 | `--trusted-proxies` | `RUSTYFILE_TRUSTED_PROXIES` | `127.0.0.1` | Trusted proxy IPs whose appended rightmost X-Forwarded-For hop is trusted (comma-separated; `X-Real-IP` is ignored) |
 | `--secure-cookie` | `RUSTYFILE_SECURE_COOKIE` | `true` | Set Secure flag on auth cookies (disable for HTTP dev) |
-| `--blocked-upload-extensions` | `RUSTYFILE_BLOCKED_UPLOAD_EXTENSIONS` | `.php,.phtml,...` | Blocked upload extensions (comma-separated) |
+| `--blocked-upload-extensions` | `RUSTYFILE_BLOCKED_UPLOAD_EXTENSIONS` | *(empty)* | Blocked upload extensions (comma-separated, e.g. `.php,.sh,.exe`) |
 | `--api-rate-limit` | `RUSTYFILE_API_RATE_LIMIT` | `60` | Max requests per IP per minute for expensive endpoints (search, thumbs, HLS) |
 | `--api-token-expiry-days` | `RUSTYFILE_API_TOKEN_EXPIRY_DAYS` | `365` | Default lifetime for new API tokens (0 = never) |
 | `--session-max-age-hours` | `RUSTYFILE_SESSION_MAX_AGE_HOURS` | `720` | Longest a web session can be kept alive by refreshing (0 = no limit) |
@@ -150,6 +191,8 @@ CLI flags  >  Environment variables (RUSTYFILE_*)  >  config.toml  >  Defaults
 | `--trash-retention-days` | `RUSTYFILE_TRASH_RETENTION_DAYS` | `30` | Days to keep trashed items (0 = forever) |
 | `--max-versions-per-file` | `RUSTYFILE_MAX_VERSIONS_PER_FILE` | `10` | Maximum versions kept per file (0 = unlimited) |
 | `--version-retention-days` | `RUSTYFILE_VERSION_RETENTION_DAYS` | `90` | Days to keep file versions (0 = forever) |
+| `--dav-enabled` | `RUSTYFILE_DAV_ENABLED` | `false` | Serve the root over WebDAV at `/dav` |
+| `--dav-allow-insecure` | `RUSTYFILE_DAV_ALLOW_INSECURE` | `false` | Accept WebDAV over plain HTTP from other machines |
 
 See [`config.toml.example`](config.toml.example) for a full example.
 
@@ -219,7 +262,8 @@ Conditional writes: send `If-Match: <etag>` to overwrite only the version you la
 | `PUT` | `/api/favorites/{path}` | Star a path |
 | `DELETE` | `/api/favorites/{path}` | Unstar a path |
 | `GET` | `/api/recent` | Recently changed existing paths |
-| `GET` | `/api/system/stats` | Storage usage (root, trash, versions, thumbnails, DB) |
+| `GET` | `/api/system/stats` | Storage usage (root, trash, versions, thumbnails, DB) and disk space |
+| `GET` | `/api/system/disk` | Total and free bytes of the disk holding the served root |
 | `GET` | `/api/openapi.json` | OpenAPI document |
 
 Search supports these query parameters: `q` (query), `scope` (names/content/both), `type` (file/dir/image/video/audio/document), `min_size`, `max_size`, `after`, `before`, `path` (scope to directory), `limit` (default 50), `offset`.
@@ -228,8 +272,8 @@ Search supports these query parameters: `q` (query), `scope` (names/content/both
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `OPTIONS` | `/api/tus/` | TUS capability discovery |
-| `POST` | `/api/tus/` | Create upload (`Upload-Length` + `Upload-Metadata` headers) |
+| `OPTIONS` | `/api/tus` | TUS capability discovery |
+| `POST` | `/api/tus` | Create upload (`Upload-Length` + `Upload-Metadata` headers) |
 | `HEAD` | `/api/tus/{id}` | Query upload offset |
 | `PATCH` | `/api/tus/{id}` | Append chunk (`Content-Type: application/offset+octet-stream`, optional `Upload-Checksum: sha256 <base64>`) |
 | `DELETE` | `/api/tus/{id}` | Cancel and delete upload |

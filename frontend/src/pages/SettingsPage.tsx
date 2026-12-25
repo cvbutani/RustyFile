@@ -3,6 +3,8 @@ import { Copy, Plus, Trash } from 'iconoir-react'
 import { api } from '../api/client'
 import { formatDate, formatSize } from '../lib/format'
 import Loading from '../components/Loading'
+import UsersSettings from '../components/UsersSettings'
+import { useAuth } from '../hooks/auth-context'
 import { field, iconButton, pageTitle, secondaryButton as buttonClass } from '../lib/ui'
 
 interface ApiToken {
@@ -84,6 +86,7 @@ function Field({
 }
 
 export default function SettingsPage() {
+  const { user, logout } = useAuth()
   const [tokens, setTokens] = useState<ApiToken[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -271,6 +274,20 @@ export default function SettingsPage() {
           <div role="status" className="rounded-[10px] border border-rule bg-surface px-4 py-2.5 text-[14px]">
             {notice}
           </div>
+        )}
+
+        {user && (
+          <Section title="Account" hint={`Signed in as ${user.username}`}>
+            <button type="button" onClick={logout} className={buttonClass}>
+              Sign out
+            </button>
+          </Section>
+        )}
+
+        {user?.role === 'admin' && (
+          <Section title="Users" hint="Each has a private folder; everyone shares the Shared folder">
+            <UsersSettings currentUserId={user.id} />
+          </Section>
         )}
 
         <Section title="Password" hint="Used for the web session and to manage 2FA">

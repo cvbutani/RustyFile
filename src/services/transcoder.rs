@@ -1,5 +1,6 @@
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::Arc;
 
 use tokio::sync::Semaphore;
@@ -13,12 +14,26 @@ const SEGMENT_FORMAT: &[u8] = b"ts-offset-1";
 const MAX_PLAYLIST_DURATION_SECS: f64 = 24.0 * 60.0 * 60.0;
 const PROBE_TIMEOUT_SECS: u64 = 30;
 const SEGMENT_TIMEOUT_SECS: u64 = 120;
+const MAX_LOGGED_STDERR_CHARS: usize = 512;
+
+/// Cuts on a character boundary: stderr repeats file names, which need not be ASCII.
+fn stderr_excerpt(stderr: &[u8]) -> String {
+    String::from_utf8_lossy(stderr)
+        .chars()
+        .take(MAX_LOGGED_STDERR_CHARS)
+        .collect()
+}
 
 async fn run_with_timeout(
     mut cmd: tokio::process::Command,
     secs: u64,
 ) -> Result<std::process::Output, TranscodeError> {
-    cmd.kill_on_drop(true);
+    // `wait_with_output` drains both pipes while it waits, so a chatty child
+    // cannot block on a full one.
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     let child = cmd.spawn().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             TranscodeError::FfmpegNotFound
@@ -91,8 +106,7 @@ impl HlsTranscoder {
         let output = run_with_timeout(cmd, PROBE_TIMEOUT_SECS).await?;
 
         if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            tracing::error!("ffprobe failed: {}", &stderr[..stderr.len().min(512)]);
+            tracing::error!("ffprobe failed: {}", stderr_excerpt(&output.stderr));
             return Err(TranscodeError::ProbeFailed);
         }
 
@@ -205,7 +219,7 @@ impl VideoTranscoder for HlsTranscoder {
             let tmp_path =
                 key_dir.join(format!(".{segment_index}.{}.tmp.ts", uuid::Uuid::new_v4()));
             let mut cmd = tokio::process::Command::new("ffmpeg");
-            cmd.args(["-y", "-ss", &format!("{start_time}"), "-i"])
+            cmd.args(["-v", "error", "-y", "-ss", &format!("{start_time}"), "-i"])
                 .arg(source)
                 .args([
                     "-t",
@@ -239,10 +253,9 @@ impl VideoTranscoder for HlsTranscoder {
                 }
             };
             if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr);
                 tracing::error!(
                     "ffmpeg transcode failed: {}",
-                    &stderr[..stderr.len().min(512)]
+                    stderr_excerpt(&output.stderr)
                 );
                 let _ = tokio::fs::remove_file(&tmp_path).await;
                 return Err(TranscodeError::TranscodeFailed);
@@ -357,6 +370,81 @@ mod tests {
         let res = run_with_timeout(cmd, 0).await;
         assert!(matches!(res, Err(TranscodeError::ProbeFailed)));
         assert!(start.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    /// Callers parse stdout and log stderr. Both must be captured, and output
+    /// far beyond a pipe buffer must not stall the child.
+    #[tokio::test]
+    async fn run_with_timeout_captures_large_output() {
+        #[cfg(windows)]
+        let cmd = {
+            let mut c = tokio::process::Command::new("cmd");
+            c.args([
+                "/C",
+                "for /L %i in (1,1,5000) do @(echo 0123456789012345678901234567890123456789& echo 0123456789012345678901234567890123456789>&2)",
+            ]);
+            c
+        };
+        #[cfg(not(windows))]
+        let cmd = {
+            let mut c = tokio::process::Command::new("sh");
+            c.args([
+                "-c",
+                "i=0; while [ $i -lt 5000 ]; do echo 0123456789012345678901234567890123456789; echo 0123456789012345678901234567890123456789 >&2; i=$((i+1)); done",
+            ]);
+            c
+        };
+        let output = run_with_timeout(cmd, 60).await.unwrap();
+        assert!(output.stdout.len() >= 200_000);
+        assert!(output.stderr.len() >= 200_000);
+    }
+
+    #[tokio::test]
+    async fn run_with_timeout_stops_the_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("survived");
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = tokio::process::Command::new("cmd");
+            c.args(["/C", "ping -n 3 127.0.0.1 >NUL && echo x>survived"]);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut c = tokio::process::Command::new("sh");
+            c.args(["-c", "sleep 2 && echo x>survived"]);
+            c
+        };
+        cmd.current_dir(dir.path());
+        assert!(run_with_timeout(cmd, 1).await.is_err());
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        assert!(!marker.exists());
+    }
+
+    #[tokio::test]
+    async fn playlist_reads_the_probed_duration() {
+        if std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .output()
+            .is_err()
+        {
+            eprintln!("skipped: ffmpeg is not installed");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("clip.mp4");
+        let generated = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i", "testsrc=d=6:s=160x120"])
+            .args(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
+            .arg(&source)
+            .status()
+            .unwrap();
+        assert!(generated.success());
+
+        let transcoder = HlsTranscoder::new(dir.path().join("hls"), 1, 2);
+        let playlist = transcoder.playlist(&source, "key").await.unwrap();
+
+        assert_eq!(playlist.matches("#EXTINF").count(), 3, "{playlist}");
     }
 
     #[test]

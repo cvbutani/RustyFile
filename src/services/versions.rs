@@ -81,18 +81,27 @@ pub async fn snapshot(
     Ok(())
 }
 
-/// Carries the history of `from`, and of everything below it, over to `to`
-/// after a rename. History already stored at a destination path is kept and
-/// the moved versions are numbered after it.
-pub(crate) async fn move_path_versions(
+/// Paths with history at `from`, or below it, whose file is there now.
+pub(crate) async fn live_version_paths(
     pool: &Pool,
     canonical_root: &Path,
+    from: &str,
+) -> Result<Vec<String>, AppError> {
+    let paths = version_repo::distinct_paths(pool).await?;
+    Ok(crate::services::file_ops::live_under(canonical_root, paths, from).await)
+}
+
+/// Carries the history of `paths`, taken from [`live_version_paths`], over to
+/// `to` after a rename. History already stored at a destination path is kept
+/// and the moved versions are numbered after it.
+pub(crate) async fn move_path_versions(
+    pool: &Pool,
+    paths: Vec<String>,
     from: &str,
     to: &str,
 ) -> Result<(), AppError> {
     let _guard = BLOB_LOCK.lock().await;
-    let paths = version_repo::distinct_paths(pool).await?;
-    let moves = crate::services::file_ops::moved_paths(canonical_root, paths, from, to).await;
+    let moves = crate::services::file_ops::rekeyed(paths, from, to);
     version_repo::move_paths(pool, moves).await
 }
 

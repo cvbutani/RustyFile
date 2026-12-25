@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 use chrono::{DateTime, Utc};
@@ -37,7 +37,7 @@ pub fn check_blocked_extension(filename: &str, blocked: &HashSet<String>) -> Res
 /// share drop uploads: any traversal attempt collapses to a bare name.
 pub(crate) fn sanitize_filename(raw: &str) -> Result<String, AppError> {
     // Checked on the raw input: `Path` reads `a:evil` as drive `a:` + `evil`.
-    reject_stream_syntax(raw.rsplit(['/', '\\']).next().unwrap_or(raw))?;
+    reject_windows_aliases(raw.rsplit(['/', '\\']).next().unwrap_or(raw))?;
 
     let name = Path::new(raw)
         .file_name()
@@ -56,13 +56,29 @@ pub(crate) fn sanitize_filename(raw: &str) -> Result<String, AppError> {
     Ok(name)
 }
 
+/// Rejects spellings that Windows treats as another file's name.
+///
 /// On NTFS `name:stream` addresses an alternate data stream of `name`, and
 /// `shell.php::$DATA` is `shell.php` itself, which slips past the extension
-/// blocklist. `:` is an ordinary filename character elsewhere.
-fn reject_stream_syntax(name: &str) -> Result<(), AppError> {
-    if cfg!(windows) && name.contains(':') {
+/// blocklist. Win32 also drops trailing dots and spaces, so `name.` opens as
+/// `name`. Both are ordinary filename characters elsewhere.
+///
+/// Takes a name or a `/`-separated path.
+fn reject_windows_aliases(path: &str) -> Result<(), AppError> {
+    if !cfg!(windows) {
+        return Ok(());
+    }
+    if path.contains(':') {
         return Err(AppError::BadRequest(
             "Invalid filename: ':' is not allowed".into(),
+        ));
+    }
+    if path
+        .split('/')
+        .any(|part| part != "." && part != ".." && part.ends_with(['.', ' ']))
+    {
+        return Err(AppError::BadRequest(
+            "Invalid filename: names cannot end in a dot or space".into(),
         ));
     }
     Ok(())
@@ -185,7 +201,7 @@ pub(crate) fn safe_resolve(canonical_root: &Path, user_path: &str) -> Result<Pat
         ));
     }
 
-    reject_stream_syntax(user_path)?;
+    reject_windows_aliases(user_path)?;
 
     // Drop RootDir/CurDir/ParentDir/Prefix to prevent traversal.
     let mut relative = PathBuf::new();
@@ -502,34 +518,63 @@ async fn is_case_alias(from: &Path, to: &Path) -> bool {
     }
 }
 
-/// For stored metadata after `from` was renamed to `to`: the `(old, new)` pairs
-/// among `paths` that are `from` or lie below it. A path with nothing at its new
-/// location (trashed or deleted earlier) is left alone, so a trash restore
-/// still finds its history.
-pub(crate) async fn moved_paths(
+/// The stored `paths` that are `from` or lie below it and exist on disk, spelled
+/// exactly so. Call this before renaming `from`: metadata of anything trashed or
+/// deleted earlier must stay where a trash restore will look for it, whatever
+/// turns up at the new location.
+pub(crate) async fn live_under(
     canonical_root: &Path,
     paths: Vec<String>,
     from: &str,
-    to: &str,
-) -> Vec<(String, String)> {
-    let mut moves = Vec::new();
-    for old in paths {
-        let Some(rest) = old.strip_prefix(from) else {
-            continue;
-        };
-        if !(rest.is_empty() || rest.starts_with('/')) {
-            continue;
-        }
-        let new = format!("{to}{rest}");
-        // Joined per segment: verbatim Windows roots do not accept `/`.
-        let on_disk = new
-            .split('/')
-            .fold(canonical_root.to_path_buf(), |path, part| path.join(part));
-        if tokio::fs::symlink_metadata(&on_disk).await.is_ok() {
-            moves.push((old, new));
+) -> Vec<String> {
+    let mut listings = HashMap::new();
+    let mut live = Vec::new();
+    for path in paths {
+        let below = path
+            .strip_prefix(from)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+        if below && exists_as_spelled(canonical_root, &path, &mut listings).await {
+            live.push(path);
         }
     }
-    moves
+    live
+}
+
+/// Compares names against directory listings, because a case-insensitive
+/// filesystem would report `x` as present when only `X` is.
+async fn exists_as_spelled(
+    root: &Path,
+    path: &str,
+    listings: &mut HashMap<PathBuf, HashSet<std::ffi::OsString>>,
+) -> bool {
+    let mut dir = root.to_path_buf();
+    for part in path.split('/').filter(|part| !part.is_empty()) {
+        if !listings.contains_key(&dir) {
+            let mut names = HashSet::new();
+            if let Ok(mut entries) = tokio::fs::read_dir(&dir).await {
+                while let Ok(Some(entry)) = entries.next_entry().await {
+                    names.insert(entry.file_name());
+                }
+            }
+            listings.insert(dir.clone(), names);
+        }
+        if !listings[&dir].contains(std::ffi::OsStr::new(part)) {
+            return false;
+        }
+        dir.push(part);
+    }
+    true
+}
+
+/// `(old, new)` pairs for `paths`, each `from` or below it, renamed to `to`.
+pub(crate) fn rekeyed(paths: Vec<String>, from: &str, to: &str) -> Vec<(String, String)> {
+    paths
+        .into_iter()
+        .filter_map(|old| {
+            let new = format!("{to}{}", old.strip_prefix(from)?);
+            Some((old, new))
+        })
+        .collect()
 }
 
 pub(crate) async fn detect_subtitles(video_path: PathBuf) -> Vec<String> {
@@ -676,6 +721,34 @@ mod tests {
         assert!(check_blocked_extension("shell.PHP", &blocked).is_err());
         assert!(check_blocked_extension("a.php ", &blocked).is_err());
         assert!(check_blocked_extension("notes.txt", &blocked).is_ok());
+    }
+
+    #[tokio::test]
+    async fn live_paths_are_decided_by_the_old_location() {
+        let (_dir, root) = temp_root();
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::create_dir_all(root.join("b")).unwrap();
+        std::fs::write(root.join("a/kept"), b"").unwrap();
+        // `x` was trashed from `a`; an unrelated `x` sits at the destination.
+        std::fs::write(root.join("b/x"), b"").unwrap();
+
+        let stored = ["a", "a/kept", "a/x", "a/KEPT", "ab"].map(String::from);
+        let live = live_under(&root, stored.to_vec(), "a").await;
+
+        assert_eq!(live, ["a", "a/kept"]);
+        assert_eq!(
+            rekeyed(live, "a", "b"),
+            [("a", "b"), ("a/kept", "b/kept")].map(|(a, b)| (a.into(), b.into()))
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sanitize_filename_rejects_trailing_dots_and_spaces() {
+        for raw in ["shell.php.", "note.txt ", "dir/note.", "..."] {
+            assert!(sanitize_filename(raw).is_err(), "{raw:?}");
+        }
+        assert!(sanitize_filename(".env").is_ok());
     }
 
     #[cfg(windows)]

@@ -41,14 +41,12 @@ pub(crate) struct RecentQuery {
     limit: Option<u32>,
 }
 
-/// Carries favorites on `from`, and on everything below it, over to `to` after
-/// a rename.
-pub(crate) async fn move_favorites(
+/// Favorites on `from`, or below it, whose file is there now.
+pub(crate) async fn live_favorites(
     pool: &deadpool_sqlite::Pool,
     canonical_root: &std::path::Path,
     from: &str,
-    to: &str,
-) -> Result<(), AppError> {
+) -> Result<Vec<String>, AppError> {
     let paths = db::interact(pool, |conn| {
         let mut stmt = conn.prepare("SELECT path FROM favorites")?;
         let paths = stmt
@@ -57,8 +55,17 @@ pub(crate) async fn move_favorites(
         Ok(paths)
     })
     .await?;
-    let moves = file_ops::moved_paths(canonical_root, paths, from, to).await;
+    Ok(file_ops::live_under(canonical_root, paths, from).await)
+}
 
+/// Carries `paths`, taken from [`live_favorites`], over to `to` after a rename.
+pub(crate) async fn move_favorites(
+    pool: &deadpool_sqlite::Pool,
+    paths: Vec<String>,
+    from: &str,
+    to: &str,
+) -> Result<(), AppError> {
+    let moves = file_ops::rekeyed(paths, from, to);
     db::interact(pool, move |conn| {
         let tx = conn.transaction()?;
         for (old, new) in &moves {

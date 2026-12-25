@@ -780,3 +780,61 @@ mod modes {
         assert_eq!(mode(&app, "r.sh"), default_mode(&app));
     }
 }
+
+// A trashed child must not be mistaken for a live file that only differs in
+// case (the same spelling to a case-insensitive filesystem).
+#[tokio::test]
+async fn folder_rename_ignores_trashed_history_shadowed_by_another_file() {
+    let app = TestApp::spawn().await;
+    let token = app.create_admin().await;
+    std::fs::create_dir(app.root_dir.path().join("a")).unwrap();
+    seed_metadata(&app, &token, "a/x.txt").await;
+    let resp = app
+        .client
+        .delete(app.url("/api/fs/a/x.txt"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .expect("Failed to delete");
+    assert_eq!(resp.status(), 200);
+    app.write_file("a/X.txt", b"unrelated");
+
+    assert_eq!(patch(&app, &token, "a", "b", false).await, 200);
+
+    assert_eq!(version_count(&app, &token, "a/x.txt").await, 1);
+    assert_eq!(version_count(&app, &token, "b/x.txt").await, 0);
+    assert!(favorites(&app, &token).await.is_empty());
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn names_ending_in_a_dot_or_space_are_rejected() {
+    let app = TestApp::spawn().await;
+    let token = app.create_admin().await;
+    app.write_file("ok.txt", b"x");
+
+    let mut statuses = Vec::new();
+    for name in [
+        "shell.php.",
+        "shell.php ",
+        "note.txt.",
+        "note.txt ",
+        "dir./f.txt",
+    ] {
+        statuses.push((name, put(&app, &token, name, "x").await));
+    }
+    statuses.push(("rename", patch(&app, &token, "ok.txt", "new.", false).await));
+    let mkdir = app
+        .client
+        .post(app.url("/api/fs/folder%20"))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "type": "directory" }))
+        .send()
+        .await
+        .expect("Failed to create directory");
+    statuses.push(("mkdir", mkdir.status().as_u16()));
+
+    let accepted: Vec<_> = statuses.iter().filter(|(_, code)| *code != 400).collect();
+    assert!(accepted.is_empty(), "not rejected: {accepted:?}");
+    assert_eq!(names_in(&app, ""), ["ok.txt"]);
+}

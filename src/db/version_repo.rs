@@ -2,7 +2,7 @@
 //! `<data_dir>/versions` keyed by content hash.
 
 use deadpool_sqlite::Pool;
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
 
 use crate::db;
@@ -44,7 +44,10 @@ pub async fn insert(
     let now = chrono::Utc::now().timestamp();
 
     db::interact(pool, move |conn| {
-        let tx = conn.transaction()?;
+        // Take the write lock up front. A deferred transaction that reads and
+        // then writes fails with SQLITE_BUSY without waiting for busy_timeout
+        // if another connection commits in between, losing the version.
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
         let next_version: i64 = tx.query_row(
             "SELECT COALESCE(MAX(version), 0) + 1 FROM file_versions WHERE path = ?1",

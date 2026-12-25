@@ -1,14 +1,22 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Folder, NavArrowRight } from 'iconoir-react'
 import { api } from '../../api/client'
 import type { ActionDialogProps } from '../../lib/fileActions'
-import { joinPath, moveBlocker, moveEntries, parentPath, type MoveResult } from '../../lib/move'
+import {
+  copyBlocker,
+  joinPath,
+  moveBlocker,
+  parentPath,
+  transferEntries,
+  type TransferResult,
+} from '../../lib/move'
 import { encodeFsPath } from '../../lib/paths'
 import type { DirListing, FileEntry } from '../../lib/types'
 import { ledgerLabel, primaryButton, secondaryButton, textButton } from '../../lib/ui'
 import Breadcrumbs from '../Breadcrumbs'
 import Modal from './Modal'
-import { canReplace, renamePath } from './renameApi'
+import { canReplace } from './renameApi'
+import { transferPaths, type TransferMode } from './transferApi'
 import { useMounted } from './useMounted'
 
 interface Loaded {
@@ -20,19 +28,29 @@ interface Loaded {
 
 /** Name clashes waiting for the user's decision. */
 interface Conflict {
+  taken: FileEntry[]
+  /** The ones in `taken` that are files over files. */
   replaceable: FileEntry[]
-  failed: MoveResult['failed']
-  moved: number
+  failed: TransferResult['failed']
+  done: number
+}
+
+const WORDS = {
+  move: { verb: 'Move', past: 'Moved', infinitive: 'move', busy: 'Moving…', block: moveBlocker },
+  copy: { verb: 'Copy', past: 'Copied', infinitive: 'copy', busy: 'Copying…', block: copyBlocker },
 }
 
 const count = (n: number) => `${n} ${n === 1 ? 'item' : 'items'}`
 
 const clash = (entry: FileEntry) => ({ entry, reason: 'the name is already taken there' })
 
-const describe = (failed: MoveResult['failed']) =>
-  `Could not move ${count(failed.length)}: ${failed.map((f) => `${f.entry.name} (${f.reason})`).join('; ')}`
+export default function MoveDialog(props: ActionDialogProps) {
+  return <TransferDialog mode="move" {...props} />
+}
 
-export default function MoveDialog({ entries, ctx, onClose }: ActionDialogProps) {
+/** Picks a folder, then moves or copies the entries into it. */
+export function TransferDialog({ mode, entries, ctx, onClose }: ActionDialogProps & { mode: TransferMode }) {
+  const words = WORDS[mode]
   // Start where the items are, which also covers a single search result.
   const [folder, setFolder] = useState(() => parentPath(entries[0].path))
   const [loaded, setLoaded] = useState<Loaded | null>(null)
@@ -43,13 +61,19 @@ export default function MoveDialog({ entries, ctx, onClose }: ActionDialogProps)
   // The question on screen, until it is answered.
   const unanswered = useRef<Conflict | null>(null)
 
-  // A change of folder closes the dialog without an answer: say what was not moved.
+  const describe = useCallback(
+    (failed: TransferResult['failed']) =>
+      `Could not ${words.infinitive} ${count(failed.length)}: ${failed.map((f) => `${f.entry.name} (${f.reason})`).join('; ')}`,
+    [words],
+  )
+
+  // A change of folder closes the dialog without an answer: say what was left out.
   useEffect(
     () => () => {
       const open = unanswered.current
-      if (open) ctx.reportError(describe([...open.failed, ...open.replaceable.map(clash)]))
+      if (open) ctx.reportError(describe([...open.failed, ...open.taken.map(clash)]))
     },
-    [ctx],
+    [ctx, describe],
   )
 
   useEffect(() => {
@@ -68,7 +92,7 @@ export default function MoveDialog({ entries, ctx, onClose }: ActionDialogProps)
   }, [folder])
 
   const listing = loaded?.folder === folder ? loaded : null
-  const blocker = moveBlocker(entries, folder)
+  const blocker = words.block(entries, folder)
   const target = folder || 'the root folder'
 
   const open = (path: string) => {
@@ -77,9 +101,9 @@ export default function MoveDialog({ entries, ctx, onClose }: ActionDialogProps)
     listRef.current?.focus()
   }
 
-  const finish = (moved: number, failed: MoveResult['failed']) => {
+  const finish = (done: number, failed: TransferResult['failed']) => {
     if (failed.length > 0) ctx.reportError(describe(failed))
-    else if (moved > 0) ctx.reportNotice(`Moved ${count(moved)} to ${target}`)
+    else if (done > 0) ctx.reportNotice(`${words.past} ${count(done)} to ${target}`)
     if (mounted.current) onClose()
   }
 
@@ -89,53 +113,68 @@ export default function MoveDialog({ entries, ctx, onClose }: ActionDialogProps)
     void ctx.refresh()
   }
 
-  const move = async () => {
+  const send = (items: FileEntry[], conflict: 'fail' | 'replace' | 'rename') =>
+    transferEntries(items, (paths) => transferPaths(mode, paths, folder, conflict))
+
+  const transfer = async () => {
     setBusy(true)
-    const result = await moveEntries(entries, folder, renamePath)
+    // What is already in the folder stays put when moving, and is duplicated when copying.
+    const inside = entries.filter((e) => parentPath(e.path) === folder)
+    const result = await send(
+      entries.filter((e) => parentPath(e.path) !== folder),
+      'fail',
+    )
+    const duplicated = await send(mode === 'copy' ? inside : [], 'rename')
+    const done = result.done.length + duplicated.done.length
+    const failed = [...result.failed, ...duplicated.failed, ...duplicated.conflicts.map(clash)]
     const replaceable: FileEntry[] = []
-    const failed = [...result.failed]
     for (const entry of result.conflicts) {
       if (await canReplace(entry, joinPath(folder, entry.name))) replaceable.push(entry)
-      else failed.push(clash(entry))
     }
     settle()
-    if (replaceable.length === 0) return finish(result.moved.length, failed)
-    if (!mounted.current) {
-      return finish(result.moved.length, [...failed, ...replaceable.map(clash)])
-    }
+    const taken = result.conflicts
+    if (taken.length === 0) return finish(done, failed)
+    if (!mounted.current) return finish(done, [...failed, ...taken.map(clash)])
     // Reported now too, so that nothing is lost if the view changes during the question.
     if (failed.length > 0) ctx.reportError(describe(failed))
     setBusy(false)
-    unanswered.current = { replaceable, failed, moved: result.moved.length }
+    unanswered.current = { taken, replaceable, failed, done }
     setConflict(unanswered.current)
   }
 
-  const replace = async ({ replaceable, failed, moved }: Conflict) => {
+  const resolve = async ({ taken, replaceable, failed, done }: Conflict, choice: 'replace' | 'rename') => {
     unanswered.current = null
     setBusy(true)
-    const result = await moveEntries(replaceable, folder, renamePath, true)
+    const items = choice === 'replace' ? replaceable : taken
+    const result = await send(items, choice)
     settle()
-    finish(moved + result.moved.length, [...failed, ...result.failed])
+    finish(done + result.done.length, [
+      ...failed,
+      ...result.failed,
+      ...result.conflicts.map(clash),
+      ...taken.filter((e) => !items.includes(e)).map(clash),
+    ])
   }
 
   const dismiss = () => {
     if (busy) return
     unanswered.current = null
-    if (conflict) finish(conflict.moved, conflict.failed)
+    if (conflict) finish(conflict.done, conflict.failed)
     else onClose()
   }
 
-  const title = entries.length === 1 ? `Move ${entries[0].name}` : `Move ${count(entries.length)}`
+  const title = `${words.verb} ${entries.length === 1 ? entries[0].name : count(entries.length)}`
 
   if (conflict) {
+    const replaces = conflict.replaceable.length
     return (
       <Modal title={title} onDismiss={dismiss}>
         <p role="alert" className="text-[15px] break-words">
-          {conflict.replaceable.length === 1 ? 'This file already exists' : 'These files already exist'} in {target}.
-          Replacing cannot be undone.
+          {conflict.taken.length === 1 ? 'This name is' : 'These names are'} already taken in {target}.
+          {replaces > 0 && ' A replaced file stays in its version history.'}
         </p>
         <ul className="min-h-0 overflow-y-auto font-mono text-[13px] break-all">
-          {conflict.replaceable.map((entry) => (
+          {conflict.taken.map((entry) => (
             <li key={entry.path}>{entry.name}</li>
           ))}
         </ul>
@@ -149,11 +188,21 @@ export default function MoveDialog({ entries, ctx, onClose }: ActionDialogProps)
           <button
             type="button"
             disabled={busy}
-            onClick={() => void replace(conflict)}
-            className={`${primaryButton} !bg-danger`}
+            onClick={() => void resolve(conflict, 'rename')}
+            className={secondaryButton}
           >
-            {busy ? 'Replacing…' : 'Replace'}
+            Keep both
           </button>
+          {replaces > 0 && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void resolve(conflict, 'replace')}
+              className={`${primaryButton} !bg-danger`}
+            >
+              {replaces === conflict.taken.length ? 'Replace' : `Replace ${count(replaces)}`}
+            </button>
+          )}
         </div>
       </Modal>
     )
@@ -200,7 +249,7 @@ export default function MoveDialog({ entries, ctx, onClose }: ActionDialogProps)
         {listing?.truncated && <p className="p-3 text-[13px] text-ink-2">Not all folders are shown.</p>}
       </div>
       <p className="text-[14px] text-ink-2 break-words" role="status">
-        {blocker ?? `Move to ${target}`}
+        {blocker ?? `${words.verb} to ${target}`}
       </p>
       <div className="flex justify-end gap-2">
         <button type="button" disabled={busy} onClick={onClose} className={secondaryButton}>
@@ -209,10 +258,10 @@ export default function MoveDialog({ entries, ctx, onClose }: ActionDialogProps)
         <button
           type="button"
           disabled={busy || blocker !== null || !listing || listing.error !== null}
-          onClick={() => void move()}
+          onClick={() => void transfer()}
           className={primaryButton}
         >
-          {busy ? 'Moving…' : 'Move here'}
+          {busy ? words.busy : `${words.verb} here`}
         </button>
       </div>
     </Modal>

@@ -1,8 +1,6 @@
 //! Bulk file operations: copy, move and delete several items in one request.
 //!
-//! The wire contract is final; the handlers are stubs that answer 501.
-//!
-//! What the handlers must do:
+//! What the handlers do:
 //!
 //! - Answer 200 with one result per requested path, in request order, once the
 //!   request itself is valid. One item failing never stops the others.
@@ -31,12 +29,14 @@
 //!   see `tus::claim_name`.
 //! - `replace`: only a file replaces a file, anything else is 409. A copy
 //!   snapshots the replaced file as a version first (`versions::snapshot`); a
-//!   move behaves like `PATCH /api/fs/{path}` with `overwrite`.
+//!   move does too, and otherwise behaves like `PATCH /api/fs/{path}` with
+//!   `overwrite`.
 //!
 //! Moving an item into the folder it is already in succeeds and changes
 //! nothing. Copying into the same folder with `rename` duplicates.
 
 use axum::extract::{DefaultBodyLimit, Extension, State};
+use axum::http::StatusCode;
 use axum::middleware;
 use axum::routing::post;
 use axum::{Json, Router};
@@ -46,6 +46,7 @@ use crate::api::middleware::auth::{require_auth, require_fresh_principal, Princi
 pub use crate::api::tus::Conflict;
 use crate::api::{check_bulk_len, BULK_BODY_LIMIT_BYTES};
 use crate::error::AppError;
+use crate::services::ops::{self, Transferred};
 use crate::state::AppState;
 
 /// Body of a bulk copy or move.
@@ -114,7 +115,7 @@ pub(crate) async fn copy_items(
 ) -> Result<Json<BulkResponse>, AppError> {
     require_fresh_principal(&state, &principal).await?;
     check_bulk_len(body.paths.len())?;
-    Err(AppError::NotImplemented)
+    transfer(state, body, false).await
 }
 
 #[utoipa::path(
@@ -139,7 +140,7 @@ pub(crate) async fn move_items(
 ) -> Result<Json<BulkResponse>, AppError> {
     require_fresh_principal(&state, &principal).await?;
     check_bulk_len(body.paths.len())?;
-    Err(AppError::NotImplemented)
+    transfer(state, body, true).await
 }
 
 #[utoipa::path(
@@ -163,7 +164,69 @@ pub(crate) async fn delete_items(
 ) -> Result<Json<BulkResponse>, AppError> {
     require_fresh_principal(&state, &principal).await?;
     check_bulk_len(body.paths.len())?;
-    Err(AppError::NotImplemented)
+    detached(async move {
+        let mut results = Vec::with_capacity(body.paths.len());
+        for path in body.paths {
+            let outcome = ops::delete_path(&state, &path, body.permanent).await;
+            results.push(item(path, outcome.map(|()| (StatusCode::OK, None))));
+        }
+        Ok(Json(BulkResponse { results }))
+    })
+    .await
+}
+
+async fn transfer(
+    state: AppState,
+    body: BulkTransferRequest,
+    moving: bool,
+) -> Result<Json<BulkResponse>, AppError> {
+    let folder = ops::destination_folder(&state, &body.destination).await?;
+    detached(async move {
+        let mut results = Vec::with_capacity(body.paths.len());
+        for path in body.paths {
+            let outcome = if moving {
+                ops::move_into(&state, &path, &folder, body.conflict).await
+            } else {
+                ops::copy_into(&state, &path, &folder, body.conflict).await
+            };
+            let outcome = outcome.map(|Transferred { target, created }| {
+                let status = if created && !moving {
+                    StatusCode::CREATED
+                } else {
+                    StatusCode::OK
+                };
+                (status, Some(target))
+            });
+            results.push(item(path, outcome));
+        }
+        Ok(Json(BulkResponse { results }))
+    })
+    .await
+}
+
+/// Runs `work` to its end even if the request is dropped or times out.
+async fn detached(
+    work: impl std::future::Future<Output = Result<Json<BulkResponse>, AppError>> + Send + 'static,
+) -> Result<Json<BulkResponse>, AppError> {
+    tokio::spawn(work)
+        .await
+        .map_err(|e| AppError::Internal(format!("bulk operation failed: {e}")))?
+}
+
+fn item(path: String, outcome: Result<(StatusCode, Option<String>), AppError>) -> BulkItemResult {
+    let (status, target, error) = match outcome {
+        Ok((status, target)) => (status, target, None),
+        Err(e) => {
+            let (status, message) = e.into_parts();
+            (status, None, Some(message))
+        }
+    };
+    BulkItemResult {
+        path,
+        status: status.as_u16(),
+        target,
+        error,
+    }
 }
 
 pub fn routes(state: AppState) -> Router<AppState> {

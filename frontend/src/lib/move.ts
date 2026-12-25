@@ -1,4 +1,5 @@
-/** Pure rules for renaming and moving entries. */
+/** Pure rules for renaming, moving and copying entries. */
+import { succeeded, type BulkResult } from './bulkOps.ts'
 import type { FileEntry } from './types'
 
 /** Why `name` cannot be used as a file or folder name, or null if it can. */
@@ -19,42 +20,41 @@ export function joinPath(folder: string, name: string): string {
   return folder ? `${folder}/${name}` : name
 }
 
+const isInsideItself = (entries: FileEntry[], folder: string) =>
+  entries.some((e) => e.is_dir && (folder === e.path || folder.startsWith(`${e.path}/`)))
+
+/** Why `entries` cannot be copied into `folder` ('' is the root), or null if they can. */
+export function copyBlocker(entries: FileEntry[], folder: string): string | null {
+  return isInsideItself(entries, folder) ? 'A folder cannot be copied into itself' : null
+}
+
 /** Why `entries` cannot be moved into `folder` ('' is the root), or null if they can. */
 export function moveBlocker(entries: FileEntry[], folder: string): string | null {
-  if (entries.some((e) => e.is_dir && (folder === e.path || folder.startsWith(`${e.path}/`)))) {
-    return 'A folder cannot be moved into itself'
-  }
+  if (isInsideItself(entries, folder)) return 'A folder cannot be moved into itself'
   if (entries.every((e) => parentPath(e.path) === folder)) return 'Already in this folder'
   return null
 }
 
-export interface MoveResult {
-  moved: FileEntry[]
+export interface TransferResult {
+  done: FileEntry[]
   /** Refused because the destination name is taken. */
   conflicts: FileEntry[]
   failed: { entry: FileEntry; reason: string }[]
 }
 
-/**
- * Move `entries` into `folder` one at a time, carrying on past failures.
- * Entries that are already there are left alone.
- */
-export async function moveEntries(
+/** Sends `entries` in one bulk operation and sorts out what happened to each. */
+export async function transferEntries(
   entries: FileEntry[],
-  folder: string,
-  rename: (from: string, to: string, overwrite: boolean) => Promise<unknown>,
-  overwrite = false,
-): Promise<MoveResult> {
-  const result: MoveResult = { moved: [], conflicts: [], failed: [] }
-  for (const entry of entries) {
-    if (parentPath(entry.path) === folder) continue
-    try {
-      await rename(entry.path, joinPath(folder, entry.name), overwrite)
-      result.moved.push(entry)
-    } catch (err) {
-      if ((err as { status?: number }).status === 409) result.conflicts.push(entry)
-      else result.failed.push({ entry, reason: err instanceof Error ? err.message : 'Failed' })
-    }
-  }
+  send: (paths: string[]) => Promise<BulkResult[]>,
+): Promise<TransferResult> {
+  const result: TransferResult = { done: [], conflicts: [], failed: [] }
+  if (entries.length === 0) return result
+  const outcomes = await send(entries.map((e) => e.path))
+  entries.forEach((entry, i) => {
+    const outcome = outcomes[i]
+    if (outcome && succeeded(outcome)) result.done.push(entry)
+    else if (outcome?.status === 409) result.conflicts.push(entry)
+    else result.failed.push({ entry, reason: outcome?.error ?? 'Failed' })
+  })
   return result
 }

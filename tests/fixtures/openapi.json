@@ -2385,7 +2385,7 @@
           {
             "name": "Upload-Metadata",
             "in": "header",
-            "description": "Base64 key/value pairs; must include `filename`, may include `destination`",
+            "description": "Base64 key/value pairs; must include `filename`, may include the containing `destination` directory",
             "required": true,
             "schema": {
               "type": "string"

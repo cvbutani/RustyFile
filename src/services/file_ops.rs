@@ -343,6 +343,77 @@ pub(crate) async fn write_file(
     Ok(())
 }
 
+/// Returns true when a rename failed because source and destination live on
+/// different filesystems or separate bind-mount trees.
+#[cfg(any(unix, windows))]
+fn is_cross_device(e: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    const CROSS_DEVICE_CODE: i32 = 18; // EXDEV
+    #[cfg(windows)]
+    const CROSS_DEVICE_CODE: i32 = 17; // ERROR_NOT_SAME_DEVICE
+    e.raw_os_error() == Some(CROSS_DEVICE_CODE)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn is_cross_device(_e: &std::io::Error) -> bool {
+    false
+}
+
+/// Moves a completed upload into its final location. When the TUS cache and
+/// the files root are on different filesystems (or systemd binds each
+/// `ReadWritePaths` entry as a separate mount), `rename` returns EXDEV. Fall
+/// back to copying into a private temp file beside the target and renaming it
+/// into place so the final publish remains atomic.
+pub(crate) async fn move_upload_file(from: &Path, to: &Path) -> Result<(), AppError> {
+    match tokio::fs::rename(from, to).await {
+        Ok(()) => Ok(()),
+        Err(e) if is_cross_device(&e) => {
+            copy_file_into_place(from, to).await?;
+            if let Err(e) = tokio::fs::remove_file(from).await {
+                tracing::warn!(
+                    path = %from.display(),
+                    error = %e,
+                    "Failed to remove TUS temp file after cross-device move"
+                );
+            }
+            Ok(())
+        }
+        Err(e) => Err(AppError::Io(e)),
+    }
+}
+
+async fn copy_file_into_place(from: &Path, to: &Path) -> Result<(), AppError> {
+    use tokio::io::AsyncWriteExt;
+
+    let parent = to
+        .parent()
+        .ok_or_else(|| AppError::BadRequest("Invalid destination path".into()))?;
+    let tmp = parent.join(format!(".rustyfile_upload_{}.tmp", uuid::Uuid::new_v4()));
+    let result: Result<(), AppError> = async {
+        let mut src = tokio::fs::File::open(from).await.map_err(AppError::Io)?;
+        let mut opts = tokio::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            opts.mode(0o600);
+        }
+        let mut dst = opts.open(&tmp).await.map_err(AppError::Io)?;
+        tokio::io::copy(&mut src, &mut dst)
+            .await
+            .map_err(AppError::Io)?;
+        dst.flush().await.map_err(AppError::Io)?;
+        dst.sync_all().await.map_err(AppError::Io)?;
+        drop(dst);
+        tokio::fs::rename(&tmp, to).await.map_err(AppError::Io)?;
+        Ok(())
+    }
+    .await;
+    if result.is_err() {
+        let _ = tokio::fs::remove_file(&tmp).await;
+    }
+    result
+}
+
 pub(crate) async fn create_private_dir_all(path: &std::path::Path) -> Result<(), AppError> {
     tokio::fs::create_dir_all(path)
         .await
@@ -567,6 +638,44 @@ mod tests {
         let err = write_file(&root, &root, b"payload").await.unwrap_err();
         assert!(matches!(err, AppError::Forbidden(_)));
         assert!(!target.exists());
+    }
+
+    #[tokio::test]
+    async fn copy_file_into_place_replaces_target_without_leftovers() {
+        let (dir, _root) = temp_root();
+        let src = dir.path().join("source.bin");
+        let dst = dir.path().join("target.bin");
+        std::fs::write(&src, b"new content").unwrap();
+        std::fs::write(&dst, b"old").unwrap();
+
+        copy_file_into_place(&src, &dst).await.unwrap();
+
+        assert_eq!(std::fs::read(&dst).unwrap(), b"new content");
+        assert!(src.exists(), "copy helper leaves source removal to caller");
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with(".rustyfile_upload_")
+            })
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "temp files left behind: {leftovers:?}"
+        );
+    }
+
+    #[test]
+    fn detects_cross_device_errors() {
+        #[cfg(unix)]
+        assert!(is_cross_device(&std::io::Error::from_raw_os_error(18)));
+        #[cfg(windows)]
+        assert!(is_cross_device(&std::io::Error::from_raw_os_error(17)));
+        assert!(!is_cross_device(&std::io::Error::from(
+            std::io::ErrorKind::PermissionDenied
+        )));
     }
 
     #[cfg(unix)]

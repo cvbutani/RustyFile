@@ -4,7 +4,7 @@ import { NavArrowLeft, NavArrowRight } from 'iconoir-react'
 import { api, ApiClientError } from '../api/client'
 import { encodeFsPath, extractFsPath } from '../lib/paths'
 import { languageLabel } from '../lib/editorLanguage'
-import { editableText } from '../lib/editorText'
+import { createSaver, editableText } from '../lib/editorText'
 import Breadcrumbs from '../components/Breadcrumbs'
 import CodeEditor from '../components/CodeEditor'
 import Loading from '../components/Loading'
@@ -27,6 +27,7 @@ export default function EditorPage() {
   const [loadedPath, setLoadedPath] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
+  const [saver] = useState(() => createSaver(setSaving))
   const [error, setError] = useState<string | null>(null)
   const [etag, setEtag] = useState<string | null>(null)
   // The file changed on the server since it was loaded.
@@ -51,6 +52,7 @@ export default function EditorPage() {
   useEffect(() => {
     let cancelled = false
     const load = async () => {
+      saver.open()
       setLoading(true)
       setError(null)
       setConflict(false)
@@ -78,24 +80,27 @@ export default function EditorPage() {
     }
     load()
     return () => { cancelled = true }
-  }, [filePath, reloadCount])
+  }, [filePath, reloadCount, saver])
 
   // Save handler
   const save = useCallback(async (ifMatch: string | null) => {
-    if (saving || loadedPath !== filePath) return
-    setSaving(true)
-    setError(null)
-    try {
-      setEtag(await api.saveText(`/api/fs/${encodeFsPath(filePath)}`, content, ifMatch))
-      setOriginalContent(content)
-      setConflict(false)
-    } catch (err) {
-      if (err instanceof ApiClientError && err.status === 412) setConflict(true)
-      else setError(err instanceof Error ? err.message : 'Failed to save file')
-    } finally {
-      setSaving(false)
-    }
-  }, [filePath, loadedPath, content, saving])
+    if (loadedPath !== filePath) return
+    await saver.save(
+      () => {
+        setError(null)
+        return api.saveText(`/api/fs/${encodeFsPath(filePath)}`, content, ifMatch)
+      },
+      (newEtag) => {
+        setEtag(newEtag)
+        setOriginalContent(content)
+        setConflict(false)
+      },
+      (err) => {
+        if (err instanceof ApiClientError && err.status === 412) setConflict(true)
+        else setError(err instanceof Error ? err.message : 'Failed to save file')
+      },
+    )
+  }, [filePath, loadedPath, content, saver])
 
   const handleSave = useCallback(() => save(etag), [save, etag])
 

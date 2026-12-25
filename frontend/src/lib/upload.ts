@@ -1,6 +1,6 @@
 // Upload logic kept free of React so `node --test` can load it.
 import type { DetailedError } from 'tus-js-client'
-import { withSessionLock } from './session.ts'
+import { sessionSettled } from './session.ts'
 
 /** tus options for a file going into `folder` ('' is the root). The server joins folder + filename. */
 export function uploadOptions(folder: string, filename: string) {
@@ -10,7 +10,7 @@ export function uploadOptions(folder: string, filename: string) {
     chunkSize: 5 * 1024 * 1024,
     metadata: { filename, destination: folder },
     // The cookie is read when a request leaves, so hold it during a session refresh.
-    onBeforeRequest: () => withSessionLock(async () => {}),
+    onBeforeRequest: sessionSettled,
     onShouldRetry: shouldRetry,
   }
 }

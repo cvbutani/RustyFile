@@ -1,7 +1,7 @@
 import test, { mock } from 'node:test'
 import assert from 'node:assert/strict'
 import { api } from '../src/api/client.ts'
-import { startKeepAlive } from '../src/lib/session.ts'
+import { markRefreshed, startKeepAlive } from '../src/lib/session.ts'
 
 const HOUR = 60 * 60 * 1000
 const MINUTE = 60 * 1000
@@ -141,4 +141,17 @@ test('keep-alive reports a session the server has ended', async () => {
 
   assert.equal(expired, true)
   mock.timers.reset()
+})
+
+test('another tab rotating the cookie does not sign this one out', async () => {
+  const { server } = fakeServer()
+  events.length = 0
+  server.key += 1 // the other tab's refresh, its cookie not yet visible here
+  setTimeout(() => {
+    server.cookie = server.key
+    markRefreshed()
+  }, 200)
+
+  await api.get('/api/fs')
+  assert.deepEqual(events, [])
 })

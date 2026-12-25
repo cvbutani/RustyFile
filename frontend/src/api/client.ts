@@ -1,5 +1,5 @@
 import type { ApiError, AuthResponse, SearchParams, SearchResponse } from '../lib/types'
-import { markRefreshed, withSessionLock } from '../lib/session.ts'
+import { lastRefreshed, markRefreshed, sessionSettled, waitForRefresh, withSessionLock } from '../lib/session.ts'
 
 export class ApiClientError extends Error {
   status: number
@@ -32,13 +32,20 @@ async function send(
     // Auth is handled entirely via HttpOnly cookie (sent automatically for same-origin).
     body: body ? (raw ? (body as string) : JSON.stringify(body)) : undefined,
   }
+  const refreshedBefore = lastRefreshed()
   let res = await fetch(path, init)
 
   // A request that crossed a session refresh carries the replaced cookie. Wait
   // for the refresh to finish, then try once more with the new one.
   if (res.status === 401 && !path.includes('/auth/')) {
-    await withSessionLock(async () => {})
+    await sessionSettled()
     res = await fetch(path, init)
+    // Another tab may have rotated the cookie before this one could see it.
+    if (res.status === 401) {
+      await waitForRefresh(refreshedBefore)
+      await sessionSettled()
+      res = await fetch(path, init)
+    }
   }
 
   if (!res.ok) {

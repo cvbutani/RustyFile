@@ -1,4 +1,6 @@
 import { useRef, useState, useCallback } from 'react'
+import { Expand, Pause, Play, SoundHigh, SoundOff } from 'iconoir-react'
+import { iconButton } from '../lib/ui'
 
 interface VideoControlsProps {
   videoRef: React.RefObject<HTMLVideoElement | null>
@@ -28,7 +30,6 @@ export default function VideoControls({
   const scrubberRef = useRef<HTMLDivElement>(null)
   const [volume, setVolume] = useState(1)
   const [muted, setMuted] = useState(false)
-  const [scrubberHover, setScrubberHover] = useState(false)
 
   const progress = duration > 0 ? (currentTime / duration) * 100 : 0
 
@@ -69,66 +70,47 @@ export default function VideoControls({
   }, [videoRef, volume])
 
   return (
-    <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-background/90 to-transparent pt-16 px-4 pb-4">
+    <div className="absolute inset-x-2 bottom-2 rounded-[22px] bg-[rgba(24,22,20,0.66)] border border-white/15 px-4 py-2">
       {/* Scrubber bar */}
       <div
         ref={scrubberRef}
-        className="relative w-full h-6 flex items-center cursor-pointer group"
+        className="relative w-full h-6 flex items-center cursor-pointer"
         onClick={handleScrubberClick}
-        onMouseEnter={() => setScrubberHover(true)}
-        onMouseLeave={() => setScrubberHover(false)}
       >
-        {/* Track */}
-        <div className="absolute inset-x-0 h-[2px] bg-borders top-1/2 -translate-y-1/2">
-          {/* Progress fill */}
-          <div
-            className="absolute inset-y-0 left-0 bg-primary"
-            style={{ width: `${progress}%` }}
-          />
+        <div className="absolute inset-x-0 h-1.5 rounded-[2px] bg-sunken">
+          <div className="absolute inset-y-0 left-0 rounded-[2px] bg-accent" style={{ width: `${progress}%` }} />
         </div>
-
-        {/* Playhead - square, appears on hover */}
         <div
-          className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2 h-4 bg-text-main transition-opacity duration-200 ${
-            scrubberHover ? 'opacity-100' : 'opacity-0'
-          }`}
+          className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 size-3 rounded-full bg-ink"
           style={{ left: `${progress}%` }}
         />
       </div>
 
       {/* Controls row */}
-      <div className="flex items-center justify-between mt-2">
-        {/* Left controls */}
-        <div className="flex items-center gap-3">
-          <button
-            onClick={onTogglePlay}
-            className="font-mono text-[14px] uppercase tracking-wider text-text-main hover:text-primary transition-colors"
-          >
-            {playing ? '[ || ]' : '[ > ]'}
-          </button>
-          <button
-            onClick={handleVolumeToggle}
-            onDoubleClick={handleVolumeUp}
-            className="font-mono text-[14px] uppercase tracking-wider text-text-main hover:text-primary transition-colors"
-            title={muted ? 'Unmute' : 'Mute'}
-          >
-            {muted ? '[ MUTE ]' : '[ VOL ]'}
-          </button>
-        </div>
-
-        {/* Right controls */}
-        <div className="flex items-center gap-4">
-          <span className="font-mono text-[14px] uppercase tracking-wider">
-            <span className="text-text-main">{formatTime(currentTime)}</span>
-            <span className="text-muted"> / {formatTime(duration)}</span>
-          </span>
-          <button
-            onClick={onToggleFullscreen}
-            className="font-mono text-[14px] uppercase tracking-wider text-text-main hover:text-primary transition-colors"
-          >
-            [ FULL ]
-          </button>
-        </div>
+      <div className="flex items-center gap-2">
+        <button
+          onClick={onTogglePlay}
+          aria-label={playing ? 'Pause' : 'Play'}
+          className="flex items-center justify-center size-11 rounded-full bg-accent text-on-accent active:scale-95 transition"
+        >
+          {playing ? <Pause width={22} height={22} strokeWidth={1.8} /> : <Play width={22} height={22} strokeWidth={1.8} />}
+        </button>
+        <button
+          onClick={handleVolumeToggle}
+          onDoubleClick={handleVolumeUp}
+          className={iconButton}
+          title={muted ? 'Unmute' : 'Mute'}
+          aria-label={muted ? 'Unmute' : 'Mute'}
+        >
+          {muted ? <SoundOff width={20} height={20} /> : <SoundHigh width={20} height={20} />}
+        </button>
+        <span className="ml-auto font-mono text-[12px] tabular-nums">
+          <span className="text-ink">{formatTime(currentTime)}</span>
+          <span className="text-ink-2"> / {formatTime(duration)}</span>
+        </span>
+        <button onClick={onToggleFullscreen} className={iconButton} title="Full screen" aria-label="Full screen">
+          <Expand width={20} height={20} strokeWidth={1.8} />
+        </button>
       </div>
     </div>
   )

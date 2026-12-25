@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from 'react'
 import { Copy, Plus, Trash } from 'iconoir-react'
 import { api } from '../api/client'
 import { formatDate, formatSize } from '../lib/format'
+import Loading from '../components/Loading'
+import { field, iconButton, pageTitle, secondaryButton as buttonClass } from '../lib/ui'
 
 interface ApiToken {
   id: number
@@ -35,8 +37,8 @@ interface SystemStats {
 }
 
 function formatUnix(seconds: number | null): string {
-  if (seconds === null) return 'NEVER'
-  if (seconds * 1000 <= Date.now()) return 'EXPIRED'
+  if (seconds === null) return 'never'
+  if (seconds * 1000 <= Date.now()) return 'expired'
   return formatDate(new Date(seconds * 1000).toISOString())
 }
 
@@ -50,18 +52,10 @@ function Section({
   children: React.ReactNode
 }) {
   return (
-    <section className="border border-borders bg-surface">
-      <div className="px-4 py-3 border-b border-borders">
-        <span className="font-mono text-[12px] uppercase tracking-widest text-text-main">
-          {title}
-        </span>
-        {hint && (
-          <p className="font-mono text-[10px] text-muted uppercase tracking-wider mt-0.5">
-            {hint}
-          </p>
-        )}
-      </div>
-      <div className="p-4 space-y-3">{children}</div>
+    <section className="border-t border-rule-strong pt-4">
+      <h3 className="font-display font-semibold text-[25px] leading-tight">{title}</h3>
+      {hint && <p className="text-[14px] text-ink-2 mt-0.5">{hint}</p>}
+      <div className="pt-4 space-y-3">{children}</div>
     </section>
   )
 }
@@ -82,14 +76,12 @@ function Field({
       value={value}
       onChange={(e) => onChange(e.target.value)}
       placeholder={placeholder}
+      aria-label={placeholder}
       type={type}
-      className="w-full h-10 px-3 bg-background border border-borders font-mono text-[12px] text-text-main placeholder:text-muted/60 focus:outline-none focus:border-primary"
+      className={field}
     />
   )
 }
-
-const buttonClass =
-  'h-10 px-4 border border-borders font-mono text-[12px] uppercase tracking-widest text-text-main hover:border-primary hover:text-primary transition-colors disabled:opacity-50'
 
 export default function SettingsPage() {
   const [tokens, setTokens] = useState<ApiToken[]>([])
@@ -252,25 +244,23 @@ export default function SettingsPage() {
   }, [disablePassword, disableCode])
 
   return (
-    <div className="flex-1 overflow-y-auto p-5 md:p-8">
-      <div className="max-w-3xl mx-auto space-y-6">
+    <div className="flex-1 overflow-y-auto p-4 md:p-8">
+      <div className="max-w-[840px] mx-auto space-y-8">
         <header>
-          <h2 className="font-mono text-lg font-bold uppercase tracking-widest text-text-main">
-            Settings
-          </h2>
-          <p className="font-mono text-[11px] text-muted uppercase tracking-wider mt-1">
+          <h2 className={pageTitle}>Settings</h2>
+          <p className="text-[15px] text-ink-2 mt-2">
             Account security and API access for mobile and third-party clients
           </p>
         </header>
 
         {error && (
-          <div className="border border-borders bg-surface px-4 py-2.5 font-mono text-[12px] text-primary uppercase tracking-widest">
-            [ ERROR: {error} ]
+          <div role="alert" className="rounded-[10px] border border-danger px-4 py-2.5 text-[14px] text-danger">
+            {error}
           </div>
         )}
         {notice && (
-          <div className="border border-borders bg-surface px-4 py-2.5 font-mono text-[12px] text-text-main uppercase tracking-widest">
-            [ {notice} ]
+          <div role="status" className="rounded-[10px] border border-rule bg-surface px-4 py-2.5 text-[14px]">
+            {notice}
           </div>
         )}
 
@@ -278,19 +268,19 @@ export default function SettingsPage() {
           <Field
             value={currentPassword}
             onChange={setCurrentPassword}
-            placeholder="CURRENT PASSWORD"
+            placeholder="Current password"
             type="password"
           />
           <Field
             value={newPassword}
             onChange={setNewPassword}
-            placeholder="NEW PASSWORD"
+            placeholder="New password"
             type="password"
           />
           <Field
             value={confirmPassword}
             onChange={setConfirmPassword}
-            placeholder="CONFIRM NEW PASSWORD"
+            placeholder="Confirm new password"
             type="password"
           />
           <button
@@ -299,7 +289,7 @@ export default function SettingsPage() {
             disabled={passwordBusy || !currentPassword || !newPassword}
             className={buttonClass}
           >
-            {passwordBusy ? 'UPDATING...' : 'UPDATE PASSWORD'}
+            {passwordBusy ? 'Updating…' : 'Update password'}
           </button>
         </Section>
 
@@ -307,20 +297,20 @@ export default function SettingsPage() {
           title="Two-Factor Authentication"
           hint={
             twoFactorEnabled === null
-              ? 'STATUS UNKNOWN'
+              ? 'Status unknown'
               : twoFactorEnabled
-                ? 'ENABLED (TOTP)'
-                : 'DISABLED'
+                ? 'Enabled (TOTP)'
+                : 'Disabled'
           }
         >
           {recoveryCodes && (
-            <div className="border border-primary/40 bg-primary/5 p-3 space-y-2">
-              <p className="font-mono text-[11px] text-primary uppercase tracking-wider">
+            <div className="rounded-[10px] border border-accent bg-accent-tint p-3 space-y-2">
+              <p className="text-[14px] font-semibold text-accent">
                 Save these recovery codes now — they are shown only once.
               </p>
               <div className="grid grid-cols-2 gap-1">
                 {recoveryCodes.map((code) => (
-                  <code key={code} className="font-mono text-[12px] text-text-main">
+                  <code key={code} className="font-mono text-[12px] text-ink">
                     {code}
                   </code>
                 ))}
@@ -330,21 +320,21 @@ export default function SettingsPage() {
 
           {twoFactorEnabled === false && !twoFactorSetup && (
             <button type="button" onClick={() => void handleSetup2fa()} className={buttonClass}>
-              SET UP 2FA
+              Set up 2FA
             </button>
           )}
 
           {twoFactorSetup && (
             <div className="space-y-3">
-              <p className="font-mono text-[11px] text-muted uppercase tracking-wider">
+              <p className="text-[14px] text-ink-2">
                 Add this secret to your authenticator app, then enter the 6-digit code.
               </p>
-              <code className="block break-all font-mono text-[12px] text-text-main bg-background border border-borders px-2 py-1.5">
+              <code className="block break-all font-mono text-[12px] text-ink bg-surface border border-rule rounded-lg px-2.5 py-2">
                 {twoFactorSetup.secret}
               </code>
-              <Field value={otpCode} onChange={setOtpCode} placeholder="6-DIGIT CODE" />
+              <Field value={otpCode} onChange={setOtpCode} placeholder="6-digit code" />
               <button type="button" onClick={() => void handleEnable2fa()} className={buttonClass}>
-                ENABLE 2FA
+                Enable 2FA
               </button>
             </div>
           )}
@@ -354,13 +344,13 @@ export default function SettingsPage() {
               <Field
                 value={disablePassword}
                 onChange={setDisablePassword}
-                placeholder="PASSWORD"
+                placeholder="Password"
                 type="password"
               />
               <Field
                 value={disableCode}
                 onChange={setDisableCode}
-                placeholder="TOTP CODE (OR USE A RECOVERY CODE)"
+                placeholder="TOTP code (or a recovery code)"
               />
               <button
                 type="button"
@@ -368,7 +358,7 @@ export default function SettingsPage() {
                 disabled={!disablePassword || !disableCode}
                 className={buttonClass}
               >
-                DISABLE 2FA
+                Disable 2FA
               </button>
             </div>
           )}
@@ -379,32 +369,30 @@ export default function SettingsPage() {
             <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-2">
               {(
                 [
-                  ['FILES', `${stats.files} (${stats.directories} dirs)`],
-                  ['DATA', formatSize(stats.total_bytes)],
-                  ['TRASH', `${stats.trash_entries} · ${formatSize(stats.trash_bytes)}`],
-                  ['VERSIONS', `${stats.version_entries} · ${formatSize(stats.versions_bytes)}`],
-                  ['THUMBNAILS', formatSize(stats.thumbnails_bytes)],
-                  ['DATABASE', formatSize(stats.db_bytes)],
+                  ['Files', `${stats.files} (${stats.directories} dirs)`],
+                  ['Data', formatSize(stats.total_bytes)],
+                  ['Trash', `${stats.trash_entries} · ${formatSize(stats.trash_bytes)}`],
+                  ['Versions', `${stats.version_entries} · ${formatSize(stats.versions_bytes)}`],
+                  ['Thumbnails', formatSize(stats.thumbnails_bytes)],
+                  ['Database', formatSize(stats.db_bytes)],
                 ] as const
               ).map(([label, value]) => (
-                <div key={label} className="flex items-center justify-between gap-4 border-b border-borders/50 pb-1">
-                  <dt className="font-mono text-[10px] text-muted uppercase tracking-widest">
+                <div key={label} className="flex items-center justify-between gap-4 border-b border-rule pb-1.5">
+                  <dt className="font-mono text-[11px] uppercase tracking-[0.085em] text-ink-2">
                     {label}
                   </dt>
-                  <dd className="font-mono text-[12px] text-text-main">{value}</dd>
+                  <dd className="font-mono text-[12px] text-ink">{value}</dd>
                 </div>
               ))}
             </dl>
           ) : (
-            <div className="font-mono text-[12px] text-muted uppercase tracking-widest">
-              [ UNAVAILABLE ]
-            </div>
+            <p className="text-[14px] text-ink-2">Unavailable</p>
           )}
         </Section>
 
         <Section title="API Tokens" hint="For mobile clients: Authorization: Bearer rf_…">
           <div className="flex flex-col sm:flex-row gap-2">
-            <Field value={name} onChange={setName} placeholder="TOKEN NAME (E.G. PHONE)" />
+            <Field value={name} onChange={setName} placeholder="Token name (e.g. phone)" />
             <button
               type="button"
               onClick={() => void handleCreate()}
@@ -412,23 +400,23 @@ export default function SettingsPage() {
               className={`${buttonClass} flex items-center justify-center gap-2`}
             >
               <Plus width={14} height={14} strokeWidth={2} />
-              {creating ? 'CREATING...' : 'CREATE'}
+              {creating ? 'Creating…' : 'Create token'}
             </button>
           </div>
 
           {created && (
-            <div className="border border-primary/40 bg-primary/5 p-3 space-y-2">
-              <p className="font-mono text-[11px] text-primary uppercase tracking-wider">
+            <div className="rounded-[10px] border border-accent bg-accent-tint p-3 space-y-2">
+              <p className="text-[14px] font-semibold text-accent">
                 Copy this token now — it is shown only once.
               </p>
               <div className="flex items-center gap-2">
-                <code className="flex-1 min-w-0 truncate font-mono text-[12px] text-text-main bg-background border border-borders px-2 py-1.5">
+                <code className="flex-1 min-w-0 truncate font-mono text-[12px] text-ink bg-surface border border-rule rounded-lg px-2.5 py-2">
                   {created.token}
                 </code>
                 <button
                   type="button"
                   onClick={() => void handleCopy(created.token)}
-                  className="p-1.5 text-muted hover:text-primary transition-colors"
+                  className={iconButton}
                   aria-label="Copy token"
                   title="Copy"
                 >
@@ -436,7 +424,7 @@ export default function SettingsPage() {
                 </button>
               </div>
               {copied && (
-                <span className="font-mono text-[10px] text-muted uppercase tracking-wider">
+                <span className="text-[13px] text-ink-2">
                   Copied to clipboard
                 </span>
               )}
@@ -444,35 +432,31 @@ export default function SettingsPage() {
           )}
 
           {loading ? (
-            <div className="font-mono text-[12px] text-muted uppercase tracking-widest">
-              [ LOADING... ]
-            </div>
+            <Loading fill={false} />
           ) : tokens.length === 0 ? (
-            <div className="font-mono text-[12px] text-muted uppercase tracking-widest">
-              [ NO API TOKENS ]
-            </div>
+            <p className="text-[14px] text-ink-2">No API tokens</p>
           ) : (
-            <ul className="divide-y divide-borders border-t border-borders -mx-4">
+            <ul className="divide-y divide-rule border-t border-rule">
               {tokens.map((token) => (
-                <li key={token.id} className="px-4 py-3 flex items-center gap-3">
+                <li key={token.id} className="py-3 flex items-center gap-3">
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
-                      <span className="font-mono text-[12px] text-text-main uppercase tracking-wider truncate">
+                      <span className="text-[16px] font-medium truncate">
                         {token.name}
                       </span>
-                      <code className="font-mono text-[11px] text-muted">
+                      <code className="font-mono text-[12px] text-ink-2">
                         {token.prefix}…
                       </code>
                     </div>
-                    <div className="font-mono text-[10px] text-muted uppercase tracking-wider mt-0.5">
-                      CREATED {formatUnix(token.created_at)} · LAST USED{' '}
-                      {formatUnix(token.last_used_at)} · EXPIRES {formatUnix(token.expires_at)}
+                    <div className="font-mono text-[12px] text-ink-2 mt-0.5">
+                      Created {formatUnix(token.created_at)} · last used{' '}
+                      {formatUnix(token.last_used_at)} · expires {formatUnix(token.expires_at)}
                     </div>
                   </div>
                   <button
                     type="button"
                     onClick={() => void handleRevoke(token.id)}
-                    className="p-1.5 text-muted hover:text-primary transition-colors"
+                    className={iconButton}
                     aria-label={`Revoke ${token.name}`}
                     title="Revoke"
                   >
@@ -484,8 +468,8 @@ export default function SettingsPage() {
           )}
         </Section>
 
-        <p className="font-mono text-[10px] text-muted uppercase tracking-wider leading-relaxed">
-          Send tokens as <code className="text-text-main">Authorization: Bearer rf_…</code>.
+        <p className="text-[13px] text-ink-2 leading-relaxed">
+          Send tokens as <code className="text-ink">Authorization: Bearer rf_…</code>.
           Keep them on the device only; revoke a token if it leaks.
         </p>
       </div>

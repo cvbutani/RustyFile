@@ -16,11 +16,21 @@ import DropZone from '../components/DropZone'
 import UploadFAB from '../components/UploadFAB'
 import UploadManager from '../components/UploadManager'
 import SearchSnippet from '../components/SearchSnippet'
+import Loading from '../components/Loading'
+import {
+  errorBanner,
+  field,
+  iconButton,
+  ledgerLabel,
+  primaryButton,
+  secondaryButton,
+  textButton,
+} from '../lib/ui'
 
 const SEARCH_SCOPES: { value: SearchScope; label: string }[] = [
-  { value: 'names', label: 'NAMES' },
-  { value: 'content', label: 'CONTENTS' },
-  { value: 'both', label: 'BOTH' },
+  { value: 'names', label: 'Names' },
+  { value: 'content', label: 'Contents' },
+  { value: 'both', label: 'Both' },
 ]
 
 export default function BrowserPage() {
@@ -231,33 +241,23 @@ export default function BrowserPage() {
 
       {/* Action error banner */}
       {actionError && (
-        <div className="bg-surface border-b border-borders px-4 py-2.5 flex items-center gap-3">
-          <span className="font-mono text-[12px] text-primary uppercase tracking-widest font-bold flex-1">
-            [ ERROR: {actionError} ]
-          </span>
-          <button
-            onClick={() => setActionError(null)}
-            className="p-1 text-muted hover:text-primary transition-colors shrink-0"
-            title="Dismiss"
-          >
-            <Xmark width={16} height={16} strokeWidth={2} />
+        <div role="alert" className={errorBanner}>
+          <span className="flex-1">{actionError}</span>
+          <button onClick={() => setActionError(null)} className={iconButton} title="Dismiss" aria-label="Dismiss">
+            <Xmark width={18} height={18} strokeWidth={1.8} />
           </button>
         </div>
       )}
 
       {/* Action notice banner (success / progress) */}
       {(actionNotice || extracting) && (
-        <div className="bg-surface border-b border-borders px-4 py-2.5 flex items-center gap-3">
-          <span className="font-mono text-[12px] text-text-main uppercase tracking-widest font-bold flex-1">
-            [ {extracting ? `EXTRACTING ${extracting.split('/').pop()}...` : actionNotice} ]
+        <div role="status" className="bg-surface border-b border-rule px-4 py-2.5 flex items-center gap-3 text-[14px]">
+          <span className="flex-1">
+            {extracting ? `Extracting ${extracting.split('/').pop()}…` : actionNotice}
           </span>
           {!extracting && (
-            <button
-              onClick={() => setActionNotice(null)}
-              className="p-1 text-muted hover:text-primary transition-colors shrink-0"
-              title="Dismiss"
-            >
-              <Xmark width={16} height={16} strokeWidth={2} />
+            <button onClick={() => setActionNotice(null)} className={iconButton} title="Dismiss" aria-label="Dismiss">
+              <Xmark width={18} height={18} strokeWidth={1.8} />
             </button>
           )}
         </div>
@@ -265,93 +265,67 @@ export default function BrowserPage() {
 
       {/* Inline delete confirmation */}
       {pendingDelete && (
-        <div className="bg-surface border-b border-borders px-4 py-3 flex items-center gap-3">
-          <span className="font-mono text-[12px] text-primary uppercase tracking-widest font-bold">
-            DELETE {pendingDelete.split('/').pop()}?
+        <div role="alertdialog" className="bg-surface border-b border-rule px-4 py-2 flex flex-wrap items-center gap-2">
+          <span className="text-[15px] font-medium flex-1 min-w-0 truncate">
+            Delete {pendingDelete.split('/').pop()}?
           </span>
-          <button
-            onClick={confirmDelete}
-            className="font-mono text-[12px] font-bold uppercase tracking-widest px-3 py-1 bg-primary text-background hover:opacity-80 transition-opacity"
-          >
-            YES
+          <button onClick={cancelDelete} className={textButton}>
+            Cancel
           </button>
-          <button
-            onClick={cancelDelete}
-            className="font-mono text-[12px] font-bold uppercase tracking-widest px-3 py-1 border border-borders text-text-main hover:border-text-main transition-colors"
-          >
-            NO
+          <button onClick={confirmDelete} className={`${primaryButton} !bg-danger`}>
+            Delete
           </button>
         </div>
       )}
 
       {/* Bulk selection bar */}
       {selected.size > 0 && (
-        <div className="bg-surface border-b border-borders px-4 py-2.5 flex items-center gap-3">
-          <span className="font-mono text-[12px] text-text-main uppercase tracking-widest font-bold">
-            {selected.size} SELECTED
-          </span>
-          <button
-            onClick={selectAll}
-            className="font-mono text-[11px] uppercase tracking-widest px-2 py-0.5 text-muted hover:text-primary transition-colors"
-          >
-            ALL
+        <div className="bg-surface border-b border-rule px-4 py-2 flex flex-wrap items-center gap-1">
+          <span className={`${ledgerLabel} mr-2`}>{selected.size} selected</span>
+          <button onClick={selectAll} className={textButton}>
+            All
           </button>
-          <button
-            onClick={clearSelection}
-            className="font-mono text-[11px] uppercase tracking-widest px-2 py-0.5 text-muted hover:text-primary transition-colors"
-          >
-            NONE
+          <button onClick={clearSelection} className={textButton}>
+            None
           </button>
           <div className="ml-auto flex items-center gap-2">
-            <button
-              onClick={downloadZip}
-              className="flex items-center gap-1.5 font-mono text-[12px] font-bold uppercase tracking-widest px-3 py-1 border border-borders text-text-main hover:border-text-main transition-colors"
-            >
-              <Download width={13} height={13} strokeWidth={2} />
-              DOWNLOAD ZIP
+            <button onClick={downloadZip} className={secondaryButton}>
+              <Download width={18} height={18} strokeWidth={1.8} />
+              Download ZIP
             </button>
-            <button
-              onClick={bulkDelete}
-              disabled={bulkDeleting}
-              className="flex items-center gap-1.5 font-mono text-[12px] font-bold uppercase tracking-widest px-3 py-1 bg-primary text-background hover:opacity-80 transition-opacity disabled:opacity-50"
-            >
-              <Trash width={13} height={13} strokeWidth={2} />
-              {bulkDeleting ? 'DELETING...' : 'DELETE'}
+            <button onClick={bulkDelete} disabled={bulkDeleting} className={`${primaryButton} !bg-danger`}>
+              <Trash width={18} height={18} strokeWidth={1.8} />
+              {bulkDeleting ? 'Deleting…' : 'Delete'}
             </button>
-            <button
-              onClick={clearSelection}
-              className="p-1 text-muted hover:text-primary transition-colors"
-              title="Cancel selection"
-            >
-              <Xmark width={16} height={16} strokeWidth={2} />
+            <button onClick={clearSelection} className={iconButton} title="Cancel selection" aria-label="Cancel selection">
+              <Xmark width={18} height={18} strokeWidth={1.8} />
             </button>
           </div>
         </div>
       )}
 
       {/* Header with breadcrumbs + action buttons */}
-      <header className="h-14 border-b border-borders flex items-center px-4 md:px-6 shrink-0 gap-4">
+      <header className="h-16 border-b border-rule flex items-center px-3 md:px-6 shrink-0 gap-3">
         {searchMode ? (
           <div className="flex-1 flex items-center gap-2 min-w-0">
-            <SearchIcon width={16} height={16} strokeWidth={1.8} className="text-muted shrink-0" />
             <input
-              type="text"
+              type="search"
               value={searchQuery}
               onChange={(e) => handleSearchChange(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Escape') handleClearSearch() }}
-              className="flex-1 h-8 bg-background border border-borders text-text-main font-mono text-[13px] px-3 rounded-none focus:border-primary focus:outline-none transition-colors min-w-0"
-              placeholder="Search files..."
+              className={`${field} !h-10 flex-1`}
+              placeholder="Search files and folders"
+              aria-label="Search files and folders"
               autoFocus
             />
-            <div className="hidden sm:flex items-center shrink-0 border border-borders">
+            <div className="hidden sm:flex items-center shrink-0 h-10 p-0.5 gap-0.5 rounded-[10px] bg-raised">
               {SEARCH_SCOPES.map(({ value, label }) => (
                 <button
                   key={value}
                   onClick={() => handleScopeChange(value)}
-                  className={`h-8 px-2.5 font-mono text-[11px] font-bold uppercase tracking-widest transition-colors ${
-                    searchScope === value
-                      ? 'bg-primary text-background'
-                      : 'text-muted hover:text-primary'
+                  aria-pressed={searchScope === value}
+                  className={`h-9 px-3 rounded-[7px] text-[13px] font-semibold transition ${
+                    searchScope === value ? 'bg-surface text-accent' : 'text-ink-2 hover:text-ink'
                   }`}
                   title={`Search ${label.toLowerCase()}`}
                 >
@@ -362,36 +336,29 @@ export default function BrowserPage() {
             <select
               value={searchType || ''}
               onChange={(e) => handleTypeChange((e.target.value || undefined) as SearchParams['type'])}
-              className="h-8 bg-background border border-borders text-text-main font-mono text-[11px] px-2 rounded-none focus:border-primary focus:outline-none uppercase tracking-widest"
+              aria-label="Type filter"
+              className={`${field} !h-10 !w-auto !px-2 text-[13px]`}
             >
-              <option value="">ALL</option>
-              <option value="file">FILES</option>
-              <option value="dir">FOLDERS</option>
-              <option value="image">IMAGES</option>
-              <option value="video">VIDEO</option>
-              <option value="audio">AUDIO</option>
-              <option value="document">DOCS</option>
+              <option value="">All</option>
+              <option value="file">Files</option>
+              <option value="dir">Folders</option>
+              <option value="image">Images</option>
+              <option value="video">Video</option>
+              <option value="audio">Audio</option>
+              <option value="document">Docs</option>
             </select>
-            <button onClick={handleClearSearch} className="p-1.5 text-muted hover:text-primary transition-colors" title="Close search">
-              <Xmark width={16} height={16} strokeWidth={2} />
+            <button onClick={handleClearSearch} className={iconButton} title="Close search" aria-label="Close search">
+              <Xmark width={18} height={18} strokeWidth={1.8} />
             </button>
           </div>
         ) : (
           <>
-            <div className="flex items-center gap-1 shrink-0">
-              <button
-                onClick={() => navigate(-1)}
-                className="p-1.5 text-muted hover:text-primary transition-colors"
-                title="Back"
-              >
-                <NavArrowLeft width={18} height={18} strokeWidth={1.8} />
+            <div className="hidden sm:flex items-center shrink-0">
+              <button onClick={() => navigate(-1)} className={iconButton} title="Back" aria-label="Back">
+                <NavArrowLeft width={20} height={20} strokeWidth={1.8} />
               </button>
-              <button
-                onClick={() => navigate(1)}
-                className="p-1.5 text-muted hover:text-primary transition-colors"
-                title="Forward"
-              >
-                <NavArrowRight width={18} height={18} strokeWidth={1.8} />
+              <button onClick={() => navigate(1)} className={iconButton} title="Forward" aria-label="Forward">
+                <NavArrowRight width={20} height={20} strokeWidth={1.8} />
               </button>
             </div>
             <Breadcrumbs
@@ -399,30 +366,19 @@ export default function BrowserPage() {
               onNavigate={(p) => navigate(`/browse/${encodeFsPath(p)}`)}
             />
 
-            <div className="ml-auto flex items-center gap-2 shrink-0">
-              <button onClick={() => setSearchMode(true)} className="p-2 text-muted hover:text-primary transition-colors" title="Search (Ctrl+F)">
-                <SearchIcon width={18} height={18} strokeWidth={1.8} />
+            <div className="ml-auto flex items-center gap-1 shrink-0">
+              <button onClick={() => setSearchMode(true)} className={iconButton} title="Search (Ctrl+F)" aria-label="Search">
+                <SearchIcon width={20} height={20} strokeWidth={1.8} />
               </button>
-              <button
-                onClick={() => refresh()}
-                className="p-2 text-muted hover:text-primary transition-colors"
-                title="Refresh"
-              >
-                <Refresh width={18} height={18} strokeWidth={1.8} />
+              <button onClick={() => refresh()} className={iconButton} title="Refresh" aria-label="Refresh">
+                <Refresh width={20} height={20} strokeWidth={1.8} />
               </button>
-              <button
-                onClick={() => setShowNewFolder(true)}
-                className="hidden md:flex p-2 text-muted hover:text-primary transition-colors"
-                title="New folder"
-              >
-                <FolderPlus width={18} height={18} strokeWidth={1.8} />
+              <button onClick={() => setShowNewFolder(true)} className={iconButton} title="New folder" aria-label="New folder">
+                <FolderPlus width={20} height={20} strokeWidth={1.8} />
               </button>
-              <button
-                onClick={uploadFromPicker}
-                className="hidden md:flex items-center gap-2 h-9 px-4 bg-primary text-background font-mono text-[12px] font-bold uppercase tracking-widest hover:-translate-x-0.5 hover:-translate-y-0.5 hover:shadow-[3px_3px_0px_#F2F2F2] transition-all"
-              >
-                <Upload width={14} height={14} strokeWidth={2} />
-                UPLOAD
+              <button onClick={uploadFromPicker} className={`${primaryButton} !hidden md:!inline-flex ml-2`}>
+                <Upload width={18} height={18} strokeWidth={1.8} />
+                Upload
               </button>
             </div>
           </>
@@ -431,10 +387,7 @@ export default function BrowserPage() {
 
       {/* Inline new folder input */}
       {showNewFolder && (
-        <div className="border-b border-borders px-4 md:px-6 py-2 flex items-center gap-2 bg-surface">
-          <span className="font-mono text-[12px] text-muted uppercase tracking-widest shrink-0">
-            NAME:
-          </span>
+        <div className="border-b border-rule px-4 md:px-6 py-2 flex items-center gap-2 bg-surface">
           <input
             type="text"
             value={newFolderName}
@@ -443,23 +396,16 @@ export default function BrowserPage() {
               if (e.key === 'Enter') handleCreateDir()
               if (e.key === 'Escape') cancelNewFolder()
             }}
-            className="flex-1 h-8 bg-background border border-borders text-text-main font-mono text-[13px] px-3 rounded-none focus:border-primary focus:outline-none transition-colors"
-            placeholder="folder-name"
+            className={`${field} !h-10 flex-1`}
+            placeholder="Folder name"
+            aria-label="Folder name"
             autoFocus
           />
-          <button
-            onClick={handleCreateDir}
-            className="p-1.5 text-muted hover:text-primary transition-colors"
-            title="Create"
-          >
-            <Check width={16} height={16} strokeWidth={2} />
+          <button onClick={handleCreateDir} className={iconButton} title="Create folder" aria-label="Create folder">
+            <Check width={18} height={18} strokeWidth={1.8} />
           </button>
-          <button
-            onClick={cancelNewFolder}
-            className="p-1.5 text-muted hover:text-primary transition-colors"
-            title="Cancel"
-          >
-            <Xmark width={16} height={16} strokeWidth={2} />
+          <button onClick={cancelNewFolder} className={iconButton} title="Cancel" aria-label="Cancel">
+            <Xmark width={18} height={18} strokeWidth={1.8} />
           </button>
         </div>
       )}
@@ -468,25 +414,18 @@ export default function BrowserPage() {
       {isSearchActive ? (
         <div className="flex-1 overflow-y-auto">
           {searchLoading ? (
-            <div className="flex-1 flex items-center justify-center py-12">
-              <span className="font-mono text-[14px] text-muted uppercase tracking-widest">[ SEARCHING... ]</span>
-            </div>
+            <Loading label="Searching" fill={false} />
           ) : searchError ? (
-            <div className="flex-1 flex items-center justify-center py-12">
-              <span className="font-mono text-[14px] text-primary uppercase tracking-widest">[ ERROR: {searchError} ]</span>
-            </div>
+            <p role="alert" className="py-12 text-center text-[15px] text-danger">{searchError}</p>
           ) : searchResults.length === 0 && searchQuery.length >= 2 ? (
-            <div className="flex-1 flex items-center justify-center py-12">
-              <span className="font-mono text-[14px] text-muted uppercase tracking-widest">[ NO RESULTS ]</span>
-            </div>
+            <p className="py-12 px-6 text-center font-display font-semibold text-[30px] leading-tight">
+              No matches for “{searchQuery}”
+            </p>
           ) : searchResults.length > 0 ? (
             <>
-              <div className="hidden md:grid grid-cols-[1fr_120px_150px_120px] items-center h-9 px-4 border-b border-borders">
-                <span className="font-mono text-[11px] text-muted uppercase tracking-widest">NAME</span>
-                <span className="font-mono text-[11px] text-muted uppercase tracking-widest">SIZE</span>
-                <span className="font-mono text-[11px] text-muted uppercase tracking-widest">MODIFIED</span>
-                <span />
-              </div>
+              <h2 className={`${ledgerLabel} px-4 md:px-6 py-3 border-b border-rule`}>
+                Results · {searchResults.length} of {searchTotal}
+              </h2>
               {searchResults.map((entry) => (
                 <div key={entry.path}>
                   <FileRow
@@ -501,11 +440,6 @@ export default function BrowserPage() {
                   {entry.snippet && <SearchSnippet snippet={entry.snippet} />}
                 </div>
               ))}
-              <div className="hidden md:flex items-center h-9 px-4 border-t border-borders">
-                <span className="font-mono text-[11px] text-muted uppercase tracking-widest">
-                  {searchResults.length} OF {searchTotal} RESULT{searchTotal !== 1 ? 'S' : ''}
-                </span>
-              </div>
             </>
           ) : null}
         </div>

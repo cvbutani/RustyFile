@@ -3,6 +3,13 @@ import { NavLink } from 'react-router'
 import { Folder, HardDrive, Settings, Trash } from 'iconoir-react'
 import { api } from '../api/client'
 import type { DirListing } from '../lib/types'
+import Brand from './Brand'
+import { ledgerLabel, meta } from '../lib/ui'
+
+const linkClass = ({ isActive }: { isActive: boolean }) =>
+  `flex items-center gap-3 h-11 px-3 rounded-full text-[15px] font-medium transition ${
+    isActive ? 'bg-accent-tint text-accent' : 'text-ink-2 hover:bg-raised hover:text-ink'
+  }`
 
 export default function Sidebar() {
   const [dirs, setDirs] = useState<{ name: string; path: string }[]>([])
@@ -29,97 +36,52 @@ export default function Sidebar() {
   return (
     <div className="flex flex-col h-full">
       {/* Header */}
-      <div className="h-16 flex items-center gap-3 px-5 border-b border-borders shrink-0">
-        <img src="/logo.png" alt="RustyFile" className="h-8 w-auto" />
-        <h1 className="font-mono text-xl font-bold text-primary-container tracking-tighter uppercase">
-          RUSTYFILE
-        </h1>
+      <div className="h-16 flex items-center px-5 border-b border-rule shrink-0">
+        <Brand />
       </div>
 
       {/* Navigation */}
       <nav className="flex-1 py-3 px-3 space-y-0.5 overflow-y-auto">
         {loadError && (
-          <div className="px-3 py-2 font-mono text-[11px] text-primary uppercase tracking-wider">
-            [ {loadError} ]
+          <div role="alert" className="px-3 py-2 text-[13px] text-danger">
+            {loadError}
           </div>
         )}
-        <NavLink
-          to="/browse"
-          end
-          className={({ isActive }) =>
-            `flex items-center gap-3 h-10 px-3 font-mono text-[13px] uppercase tracking-wider transition-colors ${
-              isActive
-                ? 'text-primary bg-surface border border-borders'
-                : 'text-muted border border-transparent hover:bg-surface hover:border-borders'
-            }`
-          }
-        >
-          <Folder width={18} height={18} strokeWidth={1.8} />
-          Root
+        <NavLink to="/browse" end className={linkClass}>
+          <Folder width={20} height={20} strokeWidth={1.8} />
+          Files
         </NavLink>
-        {dirs.map((d) => (
-          <NavLink
-            key={d.path}
-            to={`/browse/${d.path}`}
-            className={({ isActive }) =>
-              `flex items-center gap-3 h-10 px-3 font-mono text-[13px] uppercase tracking-wider transition-colors ${
-                isActive
-                  ? 'text-primary bg-surface border border-borders'
-                  : 'text-muted border border-transparent hover:bg-surface hover:border-borders'
-              }`
-            }
-          >
-            <Folder width={18} height={18} strokeWidth={1.8} />
-            {d.name}
-          </NavLink>
-        ))}
-        <NavLink
-          to="/settings"
-          className={({ isActive }) =>
-            `flex items-center gap-3 h-10 px-3 font-mono text-[13px] uppercase tracking-wider transition-colors ${
-              isActive
-                ? 'text-primary bg-surface border border-borders'
-                : 'text-muted border border-transparent hover:bg-surface hover:border-borders'
-            }`
-          }
-        >
-          <Settings width={18} height={18} strokeWidth={1.8} />
-          Settings
-        </NavLink>
-        <NavLink
-          to="/trash"
-          className={({ isActive }) =>
-            `flex items-center gap-3 h-10 px-3 font-mono text-[13px] uppercase tracking-wider transition-colors ${
-              isActive
-                ? 'text-primary bg-surface border border-borders'
-                : 'text-muted border border-transparent hover:bg-surface hover:border-borders'
-            }`
-          }
-        >
-          <Trash width={18} height={18} strokeWidth={1.8} />
+        <NavLink to="/trash" className={linkClass}>
+          <Trash width={20} height={20} strokeWidth={1.8} />
           Trash
         </NavLink>
+        <NavLink to="/settings" className={linkClass}>
+          <Settings width={20} height={20} strokeWidth={1.8} />
+          Settings
+        </NavLink>
+
+        {dirs.length > 0 && <div className={`${ledgerLabel} px-3 pt-5 pb-2`}>Folders · {dirs.length}</div>}
+        {dirs.map((d) => (
+          <NavLink key={d.path} to={`/browse/${d.path}`} className={linkClass}>
+            <Folder width={20} height={20} strokeWidth={1.8} className="shrink-0" />
+            <span className="truncate">{d.name}</span>
+          </NavLink>
+        ))}
       </nav>
 
       {/* TODO: wire to /api/system/info when available */}
-      <div className="px-5 py-4 border-t border-borders">
+      <div className="px-5 py-4 border-t border-rule">
         <div className="flex items-center justify-between mb-2">
-          <div className="flex items-center gap-2 text-muted">
+          <div className="flex items-center gap-2 text-ink-2">
             <HardDrive width={14} height={14} strokeWidth={1.8} />
-            <span className="font-mono text-[11px] uppercase tracking-widest">
-              STORAGE
-            </span>
+            <span className={ledgerLabel}>Storage</span>
           </div>
-          <span className="font-mono text-[11px] text-muted uppercase tracking-wider">
-            --%
-          </span>
+          <span className={meta}>--%</span>
         </div>
-        <div className="h-[1px] w-full bg-borders">
-          <div className="h-full bg-primary" style={{ width: '0%' }} />
+        <div className="h-1.5 w-full rounded-[2px] bg-sunken">
+          <div className="h-full rounded-[2px] bg-accent" style={{ width: '0%' }} />
         </div>
-        <p className="font-mono text-[10px] text-muted mt-1.5 tracking-wider">
-          -- / --
-        </p>
+        <p className={`${meta} mt-1.5`}>-- / --</p>
       </div>
     </div>
   )

@@ -30,7 +30,7 @@ function snippetNodes(snippet: string): ReactNode[] {
       break
     }
     nodes.push(
-      <mark key={key++} className="bg-primary text-background px-0.5 font-bold">
+      <mark key={key++} className="bg-accent-tint text-accent rounded-[2px] px-0.5 font-medium">
         {rest.slice(start + 1, end)}
       </mark>
     )
@@ -42,8 +42,8 @@ function snippetNodes(snippet: string): ReactNode[] {
 /** A content-match excerpt rendered under a search result row. */
 export default function SearchSnippet({ snippet }: { snippet: string }) {
   return (
-    <div className="px-4 pb-2 -mt-1 md:pl-12 border-b border-borders/50">
-      <span className="font-mono text-[12px] text-muted leading-relaxed break-all">
+    <div className="px-4 py-2 md:pl-[88px] border-b border-rule">
+      <span className="font-mono text-[12px] text-ink-2 leading-relaxed break-all">
         {snippetNodes(snippet)}
       </span>
     </div>

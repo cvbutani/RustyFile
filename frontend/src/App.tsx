@@ -5,6 +5,7 @@ import { useAuth } from './hooks/auth-context'
 import ErrorBoundary from './components/ErrorBoundary'
 import LoginPage from './pages/LoginPage'
 import Layout from './components/Layout'
+import Loading from './components/Loading'
 
 const BrowserPage = lazy(() => import('./pages/BrowserPage'))
 const EditorPage = lazy(() => import('./pages/EditorPage'))
@@ -23,8 +24,8 @@ function RequireAuth({ children }: { children: React.ReactNode }) {
 
 function LoadingScreen() {
   return (
-    <div className="flex items-center justify-center h-screen font-mono text-primary text-lg tracking-widest uppercase">
-      [ LOADING... ]
+    <div className="flex h-screen items-center justify-center">
+      <Loading />
     </div>
   )
 }
@@ -33,7 +34,6 @@ export default function App() {
   return (
     <ErrorBoundary>
       <BrowserRouter>
-        <div className="grain-overlay" />
         <AuthProvider>
           <AppRoutes />
         </AuthProvider>
@@ -66,8 +66,8 @@ function AppRoutes() {
         <Route
           path="/stash/*"
           element={
-            <div className="flex-1 flex items-center justify-center font-mono text-primary uppercase tracking-widest">
-              [ STASH // COMING SOON ]
+            <div className="flex-1 flex items-center justify-center font-display font-semibold text-[30px] text-ink-2">
+              Stash is coming soon
             </div>
           }
         />

@@ -6,6 +6,8 @@ import { encodeFsPath, extractFsPath } from '../lib/paths'
 import { languageLabel } from '../lib/editorLanguage'
 import Breadcrumbs from '../components/Breadcrumbs'
 import CodeEditor from '../components/CodeEditor'
+import Loading from '../components/Loading'
+import { iconButton, ledgerLabel, primaryButton, secondaryButton, textButton } from '../lib/ui'
 import type { FileInfo } from '../lib/types'
 
 export default function EditorPage() {
@@ -98,26 +100,15 @@ export default function EditorPage() {
     return () => window.removeEventListener('keydown', handler)
   }, [handleSave])
 
-  if (loading) {
-    return (
-      <div className="flex-1 flex items-center justify-center font-mono text-primary text-lg tracking-widest uppercase">
-        [ LOADING... ]
-      </div>
-    )
-  }
+  if (loading) return <Loading />
 
   if (error && !content && !originalContent) {
     return (
-      <div className="flex-1 flex flex-col items-center justify-center gap-4">
-        <p className="font-mono text-primary text-sm uppercase tracking-widest">
-          [ ERROR ]
-        </p>
-        <p className="font-mono text-muted text-xs">{error}</p>
-        <button
-          onClick={handleClose}
-          className="font-mono text-[13px] font-bold uppercase tracking-widest px-3 py-1.5 bg-transparent border border-borders text-text-main hover:border-text-main hover:-translate-x-0.5 hover:-translate-y-0.5 hover:shadow-[4px_4px_0px_#F2F2F2] transition-all"
-        >
-          CLOSE
+      <div role="alert" className="flex-1 flex flex-col items-center justify-center gap-4 px-6 text-center">
+        <p className="font-display font-semibold text-[30px] leading-tight">Couldn't open this file</p>
+        <p className="text-danger text-[15px]">{error}</p>
+        <button onClick={handleClose} className={secondaryButton}>
+          Close
         </button>
       </div>
     )
@@ -126,24 +117,21 @@ export default function EditorPage() {
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
       {/* Navigation header */}
-      <header className="h-14 border-b border-borders flex items-center px-4 md:px-6 shrink-0 gap-4">
-        <div className="flex items-center gap-1 shrink-0">
+      <header className="h-16 border-b border-rule flex items-center px-3 md:px-6 shrink-0 gap-3">
+        <div className="hidden sm:flex items-center shrink-0">
           <button
             onClick={() => {
               if (modified && !window.confirm('You have unsaved changes. Discard them?')) return
               navigate(-1)
             }}
-            className="p-1.5 text-muted hover:text-primary transition-colors"
+            className={iconButton}
             title="Back"
+            aria-label="Back"
           >
-            <NavArrowLeft width={18} height={18} strokeWidth={1.8} />
+            <NavArrowLeft width={20} height={20} strokeWidth={1.8} />
           </button>
-          <button
-            onClick={() => navigate(1)}
-            className="p-1.5 text-muted hover:text-primary transition-colors"
-            title="Forward"
-          >
-            <NavArrowRight width={18} height={18} strokeWidth={1.8} />
+          <button onClick={() => navigate(1)} className={iconButton} title="Forward" aria-label="Forward">
+            <NavArrowRight width={20} height={20} strokeWidth={1.8} />
           </button>
         </div>
         <Breadcrumbs
@@ -154,26 +142,16 @@ export default function EditorPage() {
           }}
         />
         <div className="ml-auto flex items-center gap-2 shrink-0">
-          <span className="font-mono text-[11px] text-muted uppercase tracking-wider hidden md:block">
-            {modified ? 'MODIFIED' : ''}
-          </span>
           {error && (
-            <span className="font-mono text-[11px] text-primary uppercase tracking-wider mr-2">
+            <span role="alert" className="text-[13px] text-danger mr-2">
               {error}
             </span>
           )}
-          <button
-            onClick={handleSave}
-            disabled={saving || !modified}
-            className="font-mono text-[13px] font-bold uppercase tracking-widest px-3 py-1.5 bg-primary text-background hover:-translate-x-0.5 hover:-translate-y-0.5 hover:shadow-[4px_4px_0px_#E45301] transition-all disabled:opacity-40 disabled:hover:translate-x-0 disabled:hover:translate-y-0 disabled:hover:shadow-none"
-          >
-            {saving ? 'SAVING...' : 'SAVE'}
+          <button onClick={handleClose} className={textButton}>
+            Close
           </button>
-          <button
-            onClick={handleClose}
-            className="font-mono text-[13px] font-bold uppercase tracking-widest px-3 py-1.5 bg-transparent border border-borders text-text-main hover:border-text-main transition-colors"
-          >
-            CLOSE
+          <button onClick={handleSave} disabled={saving || !modified} className={primaryButton}>
+            {saving ? 'Saving…' : 'Save'}
           </button>
         </div>
       </header>
@@ -189,20 +167,16 @@ export default function EditorPage() {
       </div>
 
       {/* Status bar */}
-      <footer className="h-6 bg-surface border-t border-borders flex items-center px-4 shrink-0">
-        <div className="flex items-center gap-4">
-          <span className="font-mono text-[11px] text-muted uppercase tracking-wider">
-            UTF-8
-          </span>
-          <span className="font-mono text-[11px] text-muted uppercase tracking-wider">
-            {language}
-          </span>
-        </div>
-        <div className="ml-auto">
-          <span className="font-mono text-[11px] text-muted uppercase tracking-wider">
-            Ln {cursorPos.line}, Col {cursorPos.col}
-          </span>
-        </div>
+      <footer className="h-7 bg-surface border-t border-rule flex items-center gap-4 px-4 shrink-0">
+        <span className={`${ledgerLabel} flex items-center gap-1.5`} role="status">
+          <span className={`size-1.5 rounded-full ${saving || modified ? 'bg-accent' : 'bg-ok'}`} />
+          {saving ? 'Saving' : modified ? 'Unsaved' : 'Saved'}
+        </span>
+        <span className={ledgerLabel}>UTF-8</span>
+        <span className={ledgerLabel}>{language}</span>
+        <span className={`${ledgerLabel} ml-auto`}>
+          Ln {cursorPos.line}, Col {cursorPos.col}
+        </span>
       </footer>
     </div>
   )

@@ -1,31 +1,24 @@
 import { Link, Outlet } from 'react-router'
 import Sidebar from './Sidebar'
 import BottomNav from './BottomNav'
+import Brand from './Brand'
 import { Settings } from 'iconoir-react'
+import { iconButton } from '../lib/ui'
 
 export default function Layout() {
   return (
     <div className="flex h-screen overflow-hidden">
       {/* Desktop sidebar */}
-      <aside className="hidden md:flex w-[250px] shrink-0 flex-col border-r border-borders bg-background h-screen">
+      <aside className="hidden md:flex w-[252px] shrink-0 flex-col border-r border-rule bg-surface h-screen">
         <Sidebar />
       </aside>
 
       {/* Main content */}
-      <main className="flex-1 flex flex-col h-screen overflow-hidden pb-20 md:pb-0">
+      <main className="flex-1 min-w-0 flex flex-col h-screen overflow-hidden pb-16 md:pb-0">
         {/* Mobile header */}
-        <header className="md:hidden h-16 flex items-center justify-between px-4 border-b border-borders bg-background shrink-0">
-          <div className="flex items-center gap-2">
-            <img src="/logo.png" alt="RustyFile" className="h-7 w-auto" />
-            <h1 className="font-mono text-xl font-bold text-primary-container tracking-tighter uppercase">
-              RUSTYFILE
-            </h1>
-          </div>
-          <Link
-            to="/settings"
-            className="text-muted hover:text-primary transition-colors"
-            aria-label="Settings"
-          >
+        <header className="md:hidden h-14 flex items-center justify-between px-4 border-b border-rule shrink-0">
+          <Brand size={26} />
+          <Link to="/settings" className={iconButton} aria-label="Settings">
             <Settings width={22} height={22} strokeWidth={1.8} />
           </Link>
         </header>

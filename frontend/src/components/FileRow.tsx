@@ -1,11 +1,12 @@
-import { useState, memo, createElement } from 'react'
+import { memo } from 'react'
 import { Trash, Download, EditPencil, Expand } from 'iconoir-react'
 import type { FileEntry } from '../lib/types'
 import { formatSize, formatDate } from '../lib/format'
-import { getFileIcon } from '../lib/icons'
 import { isTextFile } from '../lib/paths'
 import { encodeFsPath } from '../lib/paths'
 import { isExtractableArchive, directoryZipUrl } from '../lib/archive'
+import { iconButton, meta } from '../lib/ui'
+import TypeTile from './TypeTile'
 
 interface FileRowProps {
   entry: FileEntry
@@ -18,20 +19,6 @@ interface FileRowProps {
   onExtract?: (path: string) => void
 }
 
-interface FileIconProps {
-  entry: FileEntry
-  width: number
-  height: number
-  strokeWidth: number
-  className?: string
-}
-
-function FileIcon({ entry, ...svgProps }: FileIconProps) {
-  // getFileIcon returns a statically defined icon component from a lookup
-  // table (it never creates components), so rendering it here is safe.
-  return createElement(getFileIcon(entry), svgProps)
-}
-
 export default memo(function FileRow({
   entry,
   onItemClick,
@@ -42,8 +29,6 @@ export default memo(function FileRow({
   showFullPath,
   onExtract,
 }: FileRowProps) {
-  const [hovered, setHovered] = useState(false)
-
   const handleClick = () => {
     if (selectMode) {
       onToggleSelect(entry.path)
@@ -52,68 +37,53 @@ export default memo(function FileRow({
     }
   }
 
+  const name = showFullPath ? entry.path : entry.name
+  const checkbox = (
+    <input
+      type="checkbox"
+      checked={isSelected}
+      onChange={() => onToggleSelect(entry.path)}
+      aria-label={`Select ${entry.name}`}
+      className="size-4 accent-[var(--f-accent)] cursor-pointer"
+    />
+  )
+
   return (
     <>
       {/* Desktop row */}
       <div
-        className={`hidden md:grid grid-cols-[1fr_120px_150px_120px] items-center h-11 px-4 cursor-pointer transition-colors group relative ${
-          isSelected ? 'bg-primary/10' : 'hover:bg-surface'
+        className={`hidden md:grid grid-cols-[1fr_110px_150px_168px] items-center h-[60px] px-6 border-b border-rule cursor-pointer transition group ${
+          isSelected ? 'bg-accent-tint' : 'hover:bg-surface'
         }`}
-        onMouseEnter={() => setHovered(true)}
-        onMouseLeave={() => setHovered(false)}
         onClick={handleClick}
       >
         {/* Name */}
         <div className="flex items-center gap-3 min-w-0">
-          {/* Checkbox: visible on hover or in select mode */}
+          {/* Checkbox: visible on hover, keyboard focus or in select mode */}
           <label
-            className={`shrink-0 flex items-center justify-center w-[18px] h-[18px] transition-opacity ${
-              selectMode || hovered ? 'opacity-100' : 'opacity-0'
+            className={`shrink-0 flex items-center justify-center size-5 transition-opacity group-hover:opacity-100 focus-within:opacity-100 ${
+              selectMode ? 'opacity-100' : 'opacity-0'
             }`}
             onClick={(e) => e.stopPropagation()}
           >
-            <input
-              type="checkbox"
-              checked={isSelected}
-              onChange={() => onToggleSelect(entry.path)}
-              className="w-3.5 h-3.5 accent-[var(--color-primary)] cursor-pointer"
-            />
+            {checkbox}
           </label>
-          <FileIcon
-            entry={entry}
-            width={18}
-            height={18}
-            strokeWidth={1.8}
-            className={`${entry.is_dir ? 'text-primary' : 'text-muted'} shrink-0 ${
-              selectMode || hovered ? '' : '-ml-[30px]'
-            } transition-all`}
-          />
-          <span
-            className={`truncate text-[14px] ${
-              entry.is_dir ? 'font-bold text-text-main' : 'text-text-main'
-            }`}
-          >
-            {showFullPath ? entry.path : entry.name}
-          </span>
+          <TypeTile entry={entry} />
+          <span className="truncate text-[16px] font-medium text-ink">{name}</span>
         </div>
 
         {/* Size */}
-        <span className="font-mono text-[12px] text-muted uppercase tracking-wider">
-          {entry.is_dir ? '--' : formatSize(entry.size)}
-        </span>
+        <span className={meta}>{entry.is_dir ? '—' : formatSize(entry.size)}</span>
 
         {/* Modified */}
-        <span
-          className="font-mono text-[12px] text-muted tracking-wider"
-          title={entry.modified}
-        >
+        <span className={meta} title={entry.modified}>
           {formatDate(entry.modified)}
         </span>
 
-        {/* Quick actions (hover, not in select mode) */}
+        {/* Quick actions (hover or focus, not in select mode) */}
         <div
-          className={`flex items-center justify-end gap-1 transition-opacity ${
-            hovered && !selectMode ? 'opacity-100' : 'opacity-0'
+          className={`flex items-center justify-end transition-opacity ${
+            selectMode ? 'invisible' : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'
           }`}
         >
           {!entry.is_dir && isTextFile(entry) && (
@@ -123,11 +93,11 @@ export default memo(function FileRow({
                 e.stopPropagation()
                 onItemClick(entry)
               }}
-              className="p-1.5 text-muted hover:text-primary transition-colors"
+              className={iconButton}
               title="Edit"
               aria-label={`Edit ${entry.name}`}
             >
-              <EditPencil width={14} height={14} strokeWidth={2} />
+              <EditPencil width={18} height={18} strokeWidth={1.8} />
             </button>
           )}
           {onExtract && isExtractableArchive(entry) && (
@@ -137,11 +107,11 @@ export default memo(function FileRow({
                 e.stopPropagation()
                 onExtract(entry.path)
               }}
-              className="p-1.5 text-muted hover:text-primary transition-colors"
+              className={iconButton}
               title="Extract here"
               aria-label={`Extract ${entry.name}`}
             >
-              <Expand width={14} height={14} strokeWidth={2} />
+              <Expand width={18} height={18} strokeWidth={1.8} />
             </button>
           )}
           <a
@@ -151,13 +121,13 @@ export default memo(function FileRow({
                 : `/api/fs/download/${encodeFsPath(entry.path)}`
             }
             onClick={(e) => e.stopPropagation()}
-            className="p-1.5 text-muted hover:text-primary transition-colors"
+            className={iconButton}
             title={entry.is_dir ? 'Download as ZIP' : 'Download'}
             aria-label={
               entry.is_dir ? `Download ${entry.name} as ZIP` : `Download ${entry.name}`
             }
           >
-            <Download width={14} height={14} strokeWidth={2} />
+            <Download width={18} height={18} strokeWidth={1.8} />
           </a>
           <button
             type="button"
@@ -165,57 +135,34 @@ export default memo(function FileRow({
               e.stopPropagation()
               onDelete(entry.path)
             }}
-            className="p-1.5 text-muted hover:text-primary transition-colors"
+            className={`${iconButton} hover:!text-danger`}
             title="Delete"
             aria-label={`Delete ${entry.name}`}
           >
-            <Trash width={14} height={14} strokeWidth={2} />
+            <Trash width={18} height={18} strokeWidth={1.8} />
           </button>
         </div>
       </div>
 
       {/* Mobile row */}
       <div
-        className={`md:hidden flex items-center h-12 px-4 cursor-pointer ${
-          isSelected ? 'bg-primary/10' : 'active:bg-surface'
+        className={`md:hidden flex items-center h-[68px] px-4 gap-3 border-b border-rule cursor-pointer ${
+          isSelected ? 'bg-accent-tint' : 'active:bg-surface'
         }`}
         onClick={handleClick}
       >
         {selectMode && (
-          <label className="shrink-0 mr-3" onClick={(e) => e.stopPropagation()}>
-            <input
-              type="checkbox"
-              checked={isSelected}
-              onChange={() => onToggleSelect(entry.path)}
-              className="w-4 h-4 accent-[var(--color-primary)] cursor-pointer"
-            />
+          <label className="shrink-0" onClick={(e) => e.stopPropagation()}>
+            {checkbox}
           </label>
         )}
-        <FileIcon
-          entry={entry}
-          width={20}
-          height={20}
-          strokeWidth={1.8}
-          className={entry.is_dir ? 'text-primary shrink-0' : 'text-muted shrink-0'}
-        />
-        <span
-          className={`ml-3 flex-1 truncate text-[14px] ${
-            entry.is_dir ? 'font-bold' : ''
-          }`}
-        >
-          {showFullPath ? entry.path : entry.name}
+        <TypeTile entry={entry} />
+        <span className="flex-1 min-w-0">
+          <span className="block truncate text-[16px] font-medium text-ink">{name}</span>
+          <span className={`${meta} block truncate`} title={entry.modified}>
+            {entry.is_dir ? 'Folder' : formatSize(entry.size)} · {formatDate(entry.modified)}
+          </span>
         </span>
-        <div className="flex flex-col items-end ml-2 shrink-0">
-          <span className="font-mono text-[11px] text-muted uppercase tracking-wider">
-            {entry.is_dir ? 'DIR' : formatSize(entry.size)}
-          </span>
-          <span
-            className="font-mono text-[10px] text-muted tracking-wider"
-            title={entry.modified}
-          >
-            {formatDate(entry.modified)}
-          </span>
-        </div>
       </div>
     </>
   )

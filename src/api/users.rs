@@ -294,6 +294,8 @@ pub(crate) async fn delete_user(
         user_repo::update(&state.db, id, disable).await?;
         delete_files(&state, &user.home).await?;
     }
+    // Ids can be reused, and the next holder must not inherit these.
+    crate::services::shares::delete_by_user(&state.db, id).await?;
     user_repo::delete(&state.db, id).await?;
     if let Err(e) = crate::state::rotate_media_secret(&state).await {
         tracing::error!("Failed to persist media secret after deleting a user: {e}");
@@ -328,6 +330,7 @@ async fn delete_files(state: &AppState, home: &str) -> Result<(), AppError> {
         _ => {}
     }
     versions::purge_path_versions(&state.db, &state.config.data_dir, home, None).await?;
+    crate::services::shares::remove_under(&state.db, home).await;
 
     let (low, high) = (prefix, format!("{home}0"));
     db::interact(&state.db, move |conn| {

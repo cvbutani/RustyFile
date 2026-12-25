@@ -31,6 +31,8 @@ pub enum Action {
     CreateUser,
     UpdateUser,
     DeleteUser,
+    Share,
+    Unshare,
 }
 
 impl Action {
@@ -52,6 +54,8 @@ impl Action {
             Self::CreateUser => "create_user",
             Self::UpdateUser => "update_user",
             Self::DeleteUser => "delete_user",
+            Self::Share => "share",
+            Self::Unshare => "unshare",
         }
     }
 }

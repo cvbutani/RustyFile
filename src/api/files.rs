@@ -658,6 +658,7 @@ pub(crate) async fn remove_path(
         format!("Moved to trash: {user_path}")
     };
 
+    crate::services::shares::remove_under(&state.db, &rel_path).await;
     if let Some(parent) = resolved.parent() {
         let key = parent.to_string_lossy().into_owned();
         state.dir_cache.invalidate(&key).await;
@@ -793,6 +794,7 @@ pub(crate) async fn rename_path(
 
     // The rename has happened, so a metadata failure is logged, not returned.
     if old_rel != new_rel {
+        crate::services::shares::move_under(&state.db, &old_rel, &new_rel).await;
         if let Err(e) =
             crate::api::favorites::move_favorites(&state.db, favorites, &old_rel, &new_rel).await
         {

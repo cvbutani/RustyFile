@@ -43,6 +43,7 @@ Most self-hosted file browsers are written in Go or PHP. RustyFile takes a diffe
 - **Version history** -- the previous content of every overwritten file is snapshotted, downloadable and restorable
 - **Multiple users** -- a private folder for each user and one shared folder, optional quotas ([details](#users))
 - **Activity log** -- who did what, when and through which client (`/api/activity`)
+- **Share links** -- view and download links for a file or folder, with optional password, expiry and download limit ([details](#share-links))
 - **Favorites + Recent** -- server-side starred paths and a recent-files feed
 - **Two-factor authentication** -- TOTP with one-time recovery codes, plus password change
 - **Conditional writes** -- `If-Match` / `If-None-Match` with ETags prevent silent overwrites from multiple devices
@@ -168,6 +169,18 @@ Admins create, disable and delete users and reset passwords under Settings, with
 - The server does not provide TLS. Put a reverse proxy in front of it before other people sign in over a network.
 - Downgrading to a version without users is not supported: back up the database first.
 
+## Share links
+
+Create a link from the menu of a file or folder, and list or revoke links under Shared links. Anyone who can reach the server and has the link can view and download without an account.
+
+- The link is shown once. Only a hash of its token is stored.
+- A link stops working when its creator loses access to the item or is disabled or deleted. It follows renames made through the server and is revoked when the item is trashed or deleted.
+- A link to a folder covers what is inside it, including files added later. Symlinks are not followed.
+- With a download limit, every request costs one download and previews are off.
+- Downloads through a link appear in the activity log under its creator, as `share_link`.
+- If files are deleted and replaced directly on disk, not through the server, a link to the old path opens the new file. Revoke the link first.
+- Behind a reverse proxy, set `--trusted-proxies` so that rate limits apply to each visitor, and keep `/s/` and `/api/public/shares/` out of its access log: the paths contain the token.
+
 ## Configuration
 
 RustyFile uses layered configuration (highest priority wins):
@@ -226,6 +239,10 @@ The authoritative contract is the OpenAPI document served at `GET /api/openapi.j
 | `POST` | `/api/auth/login` | Login with username/password (+ `otp` or `recovery_code` when 2FA is enabled) |
 | `POST` | `/api/auth/logout` | Logout (clears HttpOnly cookie) |
 | `POST` | `/api/auth/refresh` | Refresh JWT token |
+| `GET` | `/api/public/shares/{token}` | What a share link points to |
+| `POST` | `/api/public/shares/{token}/unlock` | Exchange a link's password for a one-hour grant |
+| `GET` | `/api/public/shares/{token}/files` | Contents of a shared folder |
+| `GET` | `/api/public/shares/{token}/download` | A shared file, or a folder as a ZIP |
 
 ### Protected Endpoints
 
@@ -278,6 +295,9 @@ Conditional writes: send `If-Match: <etag>` to overwrite only the version you la
 | `PUT` | `/api/favorites/{path}` | Star a path |
 | `DELETE` | `/api/favorites/{path}` | Unstar a path |
 | `GET` | `/api/recent` | Recently changed existing paths |
+| `GET` | `/api/shares` | List your share links |
+| `POST` | `/api/shares` | Create a share link |
+| `DELETE` | `/api/shares/{id}` | Revoke a share link |
 | `GET` | `/api/system/stats` | Storage usage (root, trash, versions, thumbnails, DB) and disk space |
 | `GET` | `/api/system/disk` | Total and free bytes of the disk holding the served root |
 | `GET` | `/api/openapi.json` | OpenAPI document |

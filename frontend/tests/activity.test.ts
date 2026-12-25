@@ -27,7 +27,7 @@ test('says when an end is not for the reader to see', () => {
 })
 
 test('passes unknown values through', () => {
-  assert.equal(describeActivity(entry('share', 'a')), 'share a')
+  assert.equal(describeActivity(entry('frobnicate', 'a')), 'frobnicate a')
   assert.equal(clientLabel('webdav'), 'WebDAV')
   assert.equal(clientLabel('cli'), 'cli')
 })

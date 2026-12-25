@@ -33,6 +33,8 @@ const VERBS: Record<string, string> = {
   create_user: 'created the user',
   update_user: 'changed the user',
   delete_user: 'deleted the user',
+  share: 'created a share link to',
+  unshare: 'revoked a share link to',
 }
 
 const CLIENTS: Record<string, string> = {
@@ -40,6 +42,7 @@ const CLIENTS: Record<string, string> = {
   api_token: 'App',
   webdav: 'WebDAV',
   signed_url: 'Link',
+  share_link: 'Share link',
 }
 
 /** What happened, as the end of the sentence "<user> …". */

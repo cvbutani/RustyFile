@@ -8,6 +8,7 @@ pub mod file_ops;
 pub mod media_sign;
 pub mod ops;
 pub mod search_index;
+pub mod shares;
 pub mod thumbnail;
 pub mod transcoder;
 pub mod trash;

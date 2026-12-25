@@ -195,6 +195,16 @@ pub(crate) async fn stream_zip_response(
         activity::record(&state.db, caller, Action::Download, Some(rel), None).await;
     }
 
+    zip_response(sources, &zip_name, permit)
+}
+
+/// Streams `sources`, already checked, as a ZIP. The permit is held until the
+/// archive is written.
+pub(crate) fn zip_response(
+    sources: Vec<ZipSource>,
+    zip_name: &str,
+    permit: tokio::sync::OwnedSemaphorePermit,
+) -> Result<Response<Body>, AppError> {
     let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(ZIP_STREAM_CHANNEL_DEPTH);
 
     tokio::task::spawn_blocking(move || {
@@ -219,7 +229,7 @@ pub(crate) async fn stream_zip_response(
         .header(header::CONTENT_TYPE, "application/zip")
         .header(
             header::CONTENT_DISPOSITION,
-            content_disposition(&zip_name, false),
+            content_disposition(zip_name, false),
         )
         .header(header::CACHE_CONTROL, "no-store")
         .header("X-Content-Type-Options", "nosniff")

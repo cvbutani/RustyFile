@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
-use notify::event::{EventKind, ModifyKind};
+use notify::event::{EventKind, ModifyKind, RenameMode};
 use notify::{RecommendedWatcher, RecursiveMode};
 use notify_debouncer_full::{new_debouncer_opt, DebouncedEvent, RecommendedCache};
 use serde::Serialize;
@@ -54,6 +54,24 @@ async fn update_index(
             Ok(false) => {}
             Err(e) => tracing::warn!("Search index update failed for {}: {e:#}", path.display()),
         }
+    }
+}
+
+async fn move_shares(
+    db: &deadpool_sqlite::Pool,
+    root: &std::path::Path,
+    from: &std::path::Path,
+    to: &std::path::Path,
+) {
+    // Something new at the old name (an editor's backup rename) keeps them.
+    if from.exists() || !to.exists() {
+        return;
+    }
+    let (Ok(from), Ok(to)) = (from.strip_prefix(root), to.strip_prefix(root)) else {
+        return;
+    };
+    if !is_reserved(from) && !is_reserved(to) {
+        crate::services::shares::move_under(db, &event_path(from), &event_path(to)).await;
     }
 }
 
@@ -129,6 +147,13 @@ pub fn spawn(state: &AppState, shutdown: CancellationToken) {
                             event.kind,
                             EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(_))
                         );
+                        // A rename made outside the server takes its share
+                        // links along. One the server made has moved them.
+                        if let (EventKind::Modify(ModifyKind::Name(RenameMode::Both)), [from, to]) =
+                            (event.kind, event.paths.as_slice())
+                        {
+                            move_shares(&change_db, &watch_root, from, to).await;
+                        }
                         for path in &event.paths {
                             // The path itself may be a cached directory that
                             // has just gone away.

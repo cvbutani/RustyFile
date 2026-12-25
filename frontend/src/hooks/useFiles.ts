@@ -39,7 +39,8 @@ export function useFiles(path: string) {
   const loadedRef = useRef<Loaded | null>(null)
   // Listing requests run one at a time, each starting from what the last one left.
   const queueRef = useRef<Promise<unknown>>(Promise.resolve())
-  const morePendingRef = useRef(false)
+  // The "load more" in flight, if any. Only it may clear the loading state.
+  const moreRef = useRef<object | null>(null)
   const mountedRef = useRef(true)
   // The folder being shown, so that work started for an earlier one is dropped.
   // Declared before the fetching effect, which must see the new value.
@@ -98,6 +99,9 @@ export function useFiles(path: string) {
     loadedRef.current = null
     // Do not wait behind requests for the folder just left.
     queueRef.current = Promise.resolve()
+    moreRef.current = null
+    setLoadingMore(false)
+    setMoreError(null)
     const controller = new AbortController()
     fetchListing(controller.signal)
     return () => {
@@ -124,8 +128,9 @@ export function useFiles(path: string) {
   )
 
   const loadMore = useCallback(async () => {
-    if (morePendingRef.current) return
-    morePendingRef.current = true
+    if (moreRef.current) return
+    const request = {}
+    moreRef.current = request
     setLoadingMore(true)
     setMoreError(null)
     try {
@@ -139,10 +144,12 @@ export function useFiles(path: string) {
         }
       })
     } catch (e: unknown) {
-      if (isCurrent()) setMoreError(messageOf(e))
+      if (isCurrent() && moreRef.current === request) setMoreError(messageOf(e))
     } finally {
-      morePendingRef.current = false
-      setLoadingMore(false)
+      if (moreRef.current === request) {
+        moreRef.current = null
+        setLoadingMore(false)
+      }
     }
   }, [path, isCurrent, enqueue, commit])
 

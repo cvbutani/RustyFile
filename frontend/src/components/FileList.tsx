@@ -40,6 +40,9 @@ export default function FileList({
 
   const changeSort = (next: SortState) => {
     scrollRef.current?.scrollTo({ top: 0 })
+    // The new order can put selected entries outside the loaded pages, where a
+    // bulk delete would remove them unseen.
+    selected.forEach(onToggleSelect)
     setSort(next)
   }
 

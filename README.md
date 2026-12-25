@@ -5,7 +5,7 @@
 <p align="center">A fast, lightweight, self-hosted personal file drive built in Rust.</p>
 
 <p align="center">
-  <a href="https://github.com/zaakirio/RustyFile/actions/workflows/ci.yml"><img src="https://github.com/zaakirio/RustyFile/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/cvbutani/RustyFile/actions/workflows/ci.yml"><img src="https://github.com/cvbutani/RustyFile/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" /></a>
 </p>
 
@@ -59,7 +59,7 @@ Most self-hosted file browsers are written in Go or PHP. RustyFile takes a diffe
 ### Binary
 
 ```bash
-curl -fsSL https://github.com/zaakirio/RustyFile/releases/latest/download/rustyfile-linux-amd64.tar.gz | tar xz
+curl -fsSL https://github.com/cvbutani/RustyFile/releases/latest/download/rustyfile-linux-amd64.tar.gz | tar xz
 ./rustyfile --root ./my-files --port 8080
 # Visit http://localhost:8080 to create your owner account
 ```
@@ -71,7 +71,7 @@ docker run -d \
   -p 3060:3060 \
   -v /path/to/your/files:/data \
   -v rustyfile_data:/config \
-  rustyfile:latest
+  ghcr.io/cvbutani/rustyfile:latest
 # Visit http://localhost:3060
 ```
 
@@ -80,7 +80,7 @@ docker run -d \
 ```yaml
 services:
   rustyfile:
-    image: rustyfile:latest
+    image: ghcr.io/cvbutani/rustyfile:latest
     ports:
       - "3060:3060"
     volumes:
@@ -95,7 +95,7 @@ volumes:
 ### From Source
 
 ```bash
-git clone https://github.com/zaakirio/RustyFile.git
+git clone https://github.com/cvbutani/RustyFile.git
 cd RustyFile
 make build
 ./target/release/rustyfile --root ./test-data --port 8080

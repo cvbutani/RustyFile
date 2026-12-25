@@ -36,6 +36,9 @@ pub fn check_blocked_extension(filename: &str, blocked: &HashSet<String>) -> Res
 /// rejects empty/`.`/`..`/NUL results. Shared by TUS uploads and anonymous
 /// share drop uploads: any traversal attempt collapses to a bare name.
 pub(crate) fn sanitize_filename(raw: &str) -> Result<String, AppError> {
+    // Checked on the raw input: `Path` reads `a:evil` as drive `a:` + `evil`.
+    reject_stream_syntax(raw.rsplit(['/', '\\']).next().unwrap_or(raw))?;
+
     let name = Path::new(raw)
         .file_name()
         .and_then(|n| n.to_str())
@@ -51,6 +54,18 @@ pub(crate) fn sanitize_filename(raw: &str) -> Result<String, AppError> {
     }
 
     Ok(name)
+}
+
+/// On NTFS `name:stream` addresses an alternate data stream of `name`, and
+/// `shell.php::$DATA` is `shell.php` itself, which slips past the extension
+/// blocklist. `:` is an ordinary filename character elsewhere.
+fn reject_stream_syntax(name: &str) -> Result<(), AppError> {
+    if cfg!(windows) && name.contains(':') {
+        return Err(AppError::BadRequest(
+            "Invalid filename: ':' is not allowed".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Root-relative path as the API represents it: forward slashes on every
@@ -169,6 +184,8 @@ pub(crate) fn safe_resolve(canonical_root: &Path, user_path: &str) -> Result<Pat
             "Invalid path: backslashes not allowed".into(),
         ));
     }
+
+    reject_stream_syntax(user_path)?;
 
     // Drop RootDir/CurDir/ParentDir/Prefix to prevent traversal.
     let mut relative = PathBuf::new();
@@ -322,12 +339,7 @@ pub(crate) async fn write_file(
     {
         use tokio::io::AsyncWriteExt;
 
-        let mut opts = tokio::fs::OpenOptions::new();
-        opts.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        opts.mode(0o600);
-
-        let mut file = opts.open(&tmp_path).await.map_err(AppError::Io)?;
+        let mut file = create_replacement(&tmp_path, file_path).await?;
         file.write_all(content).await.map_err(AppError::Io)?;
         file.sync_data().await.map_err(AppError::Io)?;
     }
@@ -341,6 +353,43 @@ pub(crate) async fn write_file(
     })?;
 
     Ok(())
+}
+
+/// Creates the temp file that will be renamed over `target`. On Unix it takes
+/// the mode of the file it replaces; a new file gets the default (umask) mode.
+pub(crate) async fn create_replacement(
+    tmp: &Path,
+    target: &Path,
+) -> Result<tokio::fs::File, AppError> {
+    let mut opts = tokio::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+
+    #[cfg(unix)]
+    let existing = {
+        use std::os::unix::fs::PermissionsExt;
+        tokio::fs::metadata(target)
+            .await
+            .ok()
+            .map(|m| std::fs::Permissions::from_mode(m.permissions().mode() & 0o777))
+    };
+    // Stay private until the existing mode is applied.
+    #[cfg(unix)]
+    if existing.is_some() {
+        opts.mode(0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = target;
+
+    let file = opts.open(tmp).await.map_err(AppError::Io)?;
+
+    #[cfg(unix)]
+    if let Some(permissions) = existing {
+        file.set_permissions(permissions)
+            .await
+            .map_err(AppError::Io)?;
+    }
+
+    Ok(file)
 }
 
 pub(crate) async fn create_private_dir_all(path: &std::path::Path) -> Result<(), AppError> {
@@ -401,7 +450,7 @@ pub(crate) async fn rename(from: &Path, to: &Path, overwrite: bool) -> Result<()
             .map_err(AppError::Io)?;
     }
 
-    if !overwrite && to.exists() {
+    if !overwrite && to.exists() && !is_case_alias(from, to).await {
         return Err(AppError::Conflict("Destination already exists".into()));
     }
 
@@ -411,6 +460,76 @@ pub(crate) async fn rename(from: &Path, to: &Path, overwrite: bool) -> Result<()
             std::io::ErrorKind::NotFound => AppError::NotFound("Source not found".into()),
             _ => AppError::Io(e),
         })
+}
+
+/// `safe_resolve` returns the on-disk spelling of an existing path, so on a
+/// case-insensitive filesystem a case-only destination resolves back to the
+/// source. Restores the spelling the client asked for.
+pub(crate) fn case_only_target(from: &Path, to: PathBuf, destination: &str) -> PathBuf {
+    match (from.file_name(), Path::new(destination).file_name()) {
+        (Some(current), Some(wanted)) if to == from && same_ignoring_case(current, wanted) => {
+            from.with_file_name(wanted)
+        }
+        _ => to,
+    }
+}
+
+fn same_ignoring_case(a: &std::ffi::OsStr, b: &std::ffi::OsStr) -> bool {
+    a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+}
+
+/// Whether `to` exists only as another spelling of `from`: the names differ in
+/// case alone and the directory has no entry spelled like `to`.
+async fn is_case_alias(from: &Path, to: &Path) -> bool {
+    let (Some(parent), Some(current), Some(wanted)) =
+        (to.parent(), from.file_name(), to.file_name())
+    else {
+        return false;
+    };
+    if from.parent() != Some(parent) || current == wanted || !same_ignoring_case(current, wanted) {
+        return false;
+    }
+    let Ok(mut entries) = tokio::fs::read_dir(parent).await else {
+        return false;
+    };
+    loop {
+        match entries.next_entry().await {
+            Ok(Some(entry)) if entry.file_name() == wanted => return false,
+            Ok(Some(_)) => {}
+            Ok(None) => return true,
+            Err(_) => return false,
+        }
+    }
+}
+
+/// For stored metadata after `from` was renamed to `to`: the `(old, new)` pairs
+/// among `paths` that are `from` or lie below it. A path with nothing at its new
+/// location (trashed or deleted earlier) is left alone, so a trash restore
+/// still finds its history.
+pub(crate) async fn moved_paths(
+    canonical_root: &Path,
+    paths: Vec<String>,
+    from: &str,
+    to: &str,
+) -> Vec<(String, String)> {
+    let mut moves = Vec::new();
+    for old in paths {
+        let Some(rest) = old.strip_prefix(from) else {
+            continue;
+        };
+        if !(rest.is_empty() || rest.starts_with('/')) {
+            continue;
+        }
+        let new = format!("{to}{rest}");
+        // Joined per segment: verbatim Windows roots do not accept `/`.
+        let on_disk = new
+            .split('/')
+            .fold(canonical_root.to_path_buf(), |path, part| path.join(part));
+        if tokio::fs::symlink_metadata(&on_disk).await.is_ok() {
+            moves.push((old, new));
+        }
+    }
+    moves
 }
 
 pub(crate) async fn detect_subtitles(video_path: PathBuf) -> Vec<String> {
@@ -557,6 +676,17 @@ mod tests {
         assert!(check_blocked_extension("shell.PHP", &blocked).is_err());
         assert!(check_blocked_extension("a.php ", &blocked).is_err());
         assert!(check_blocked_extension("notes.txt", &blocked).is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sanitize_filename_rejects_alternate_stream_names() {
+        // `a:evil` parses as drive `a:` plus `evil`, so it must not collapse.
+        for raw in ["shell.php::$DATA", "notes.txt:evil", "a:evil", "dir/a:evil"] {
+            assert!(sanitize_filename(raw).is_err(), "{raw}");
+        }
+        // Browsers may send a full Windows path; only the last part matters.
+        assert_eq!(sanitize_filename(r"C:\Users\me\x.txt").unwrap(), "x.txt");
     }
 
     #[tokio::test]

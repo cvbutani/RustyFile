@@ -644,6 +644,12 @@ pub(crate) async fn rename_item(
             "Cannot rename the root directory".into(),
         ));
     }
+    let to = file_ops::case_only_target(&from, to, &body.destination);
+    if to != from && to.starts_with(&from) {
+        return Err(AppError::BadRequest(
+            "Cannot move a folder into itself".into(),
+        ));
+    }
     if let Some(name) = to.file_name().and_then(|n| n.to_str()) {
         file_ops::check_blocked_extension(name, &state.blocked_extensions)?;
     }
@@ -660,6 +666,21 @@ pub(crate) async fn rename_item(
     check_preconditions(&headers, Some(&metadata))?;
 
     file_ops::rename(&from, &to, body.overwrite).await?;
+
+    // The rename has happened, so a metadata failure is logged, not returned.
+    if old_rel != new_rel {
+        let root = &state.canonical_root;
+        if let Err(e) =
+            crate::api::favorites::move_favorites(&state.db, root, &old_rel, &new_rel).await
+        {
+            tracing::warn!(from = %old_rel, to = %new_rel, "Failed to move favorites: {e}");
+        }
+        if let Err(e) =
+            crate::services::versions::move_path_versions(&state.db, root, &old_rel, &new_rel).await
+        {
+            tracing::warn!(from = %old_rel, to = %new_rel, "Failed to move versions: {e}");
+        }
+    }
 
     if let Some(parent) = from.parent() {
         let key = parent.to_string_lossy().into_owned();

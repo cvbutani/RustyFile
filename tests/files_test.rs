@@ -422,3 +422,361 @@ async fn rename_and_delete_honor_if_match() {
         .expect("Failed to delete");
     assert_eq!(resp.status(), 200);
 }
+
+// ---------------------------------------------------------------------------
+// Metadata follows renames and moves
+// ---------------------------------------------------------------------------
+
+/// Percent-encodes the characters these tests use that are special in URLs.
+fn url_path(path: &str) -> String {
+    path.replace('%', "%25").replace(' ', "%20")
+}
+
+async fn put(app: &TestApp, token: &str, path: &str, body: &str) -> u16 {
+    app.client
+        .put(app.url(&format!("/api/fs/{}", url_path(path))))
+        .bearer_auth(token)
+        .body(body.to_string())
+        .send()
+        .await
+        .expect("Failed to save")
+        .status()
+        .as_u16()
+}
+
+/// Saves twice so the path has exactly one version, then stars it.
+async fn seed_metadata(app: &TestApp, token: &str, path: &str) {
+    assert_eq!(put(app, token, path, &format!("old {path}")).await, 200);
+    assert_eq!(put(app, token, path, &format!("new {path}")).await, 200);
+    star(app, token, path).await;
+}
+
+async fn star(app: &TestApp, token: &str, path: &str) {
+    let resp = app
+        .client
+        .put(app.url(&format!("/api/favorites/{}", url_path(path))))
+        .bearer_auth(token)
+        .send()
+        .await
+        .expect("Failed to star");
+    assert_eq!(resp.status(), 204);
+}
+
+async fn favorites(app: &TestApp, token: &str) -> Vec<String> {
+    let body: serde_json::Value = app
+        .client
+        .get(app.url("/api/favorites"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .expect("Failed to list favorites")
+        .json()
+        .await
+        .unwrap();
+    let mut paths: Vec<String> = body["favorites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    paths.sort();
+    paths
+}
+
+async fn version_count(app: &TestApp, token: &str, path: &str) -> usize {
+    let body: serde_json::Value = app
+        .client
+        .get(app.url("/api/versions"))
+        .query(&[("path", path)])
+        .bearer_auth(token)
+        .send()
+        .await
+        .expect("Failed to list versions")
+        .json()
+        .await
+        .unwrap();
+    body["versions"].as_array().unwrap().len()
+}
+
+async fn patch(app: &TestApp, token: &str, from: &str, to: &str, overwrite: bool) -> u16 {
+    app.client
+        .patch(app.url(&format!("/api/fs/{}", url_path(from))))
+        .bearer_auth(token)
+        .json(&serde_json::json!({ "destination": to, "overwrite": overwrite }))
+        .send()
+        .await
+        .expect("Failed to rename")
+        .status()
+        .as_u16()
+}
+
+/// Names exactly as the directory stores them.
+fn names_in(app: &TestApp, dir: &str) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(app.root_dir.path().join(dir))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+#[tokio::test]
+async fn file_rename_carries_favorite_and_versions() {
+    let app = TestApp::spawn().await;
+    let token = app.create_admin().await;
+    seed_metadata(&app, &token, "a.txt").await;
+
+    assert_eq!(patch(&app, &token, "a.txt", "sub/b.txt", false).await, 200);
+
+    assert_eq!(favorites(&app, &token).await, ["sub/b.txt"]);
+    assert_eq!(version_count(&app, &token, "sub/b.txt").await, 1);
+    assert_eq!(version_count(&app, &token, "a.txt").await, 0);
+}
+
+#[tokio::test]
+async fn folder_move_carries_children_but_not_prefix_or_wildcard_siblings() {
+    let app = TestApp::spawn().await;
+    let token = app.create_admin().await;
+    // `%` and `_` are LIKE wildcards; the siblings match them or share the prefix.
+    let moved = ["50%_é/a.txt", "50%_é/deep/b.txt"];
+    let siblings = ["50%_éx/a.txt", "50XXé/a.txt"];
+    for dir in ["50%_é/deep", "50%_éx", "50XXé", "dest"] {
+        std::fs::create_dir_all(app.root_dir.path().join(dir)).unwrap();
+    }
+    for path in moved.iter().chain(&siblings) {
+        seed_metadata(&app, &token, path).await;
+    }
+    star(&app, &token, "50%_é").await;
+
+    assert_eq!(patch(&app, &token, "50%_é", "dest/new", false).await, 200);
+
+    let mut expected = vec![
+        "dest/new",
+        "dest/new/a.txt",
+        "dest/new/deep/b.txt",
+        siblings[0],
+        siblings[1],
+    ];
+    expected.sort();
+    assert_eq!(favorites(&app, &token).await, expected);
+    for path in ["dest/new/a.txt", "dest/new/deep/b.txt"] {
+        assert_eq!(version_count(&app, &token, path).await, 1, "{path}");
+    }
+    for path in siblings {
+        assert_eq!(version_count(&app, &token, path).await, 1, "{path}");
+    }
+    for path in moved {
+        assert_eq!(version_count(&app, &token, path).await, 0, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn folder_rename_leaves_trashed_childs_history_for_restore() {
+    let app = TestApp::spawn().await;
+    let token = app.create_admin().await;
+    std::fs::create_dir(app.root_dir.path().join("docs")).unwrap();
+    seed_metadata(&app, &token, "docs/gone.txt").await;
+    let resp = app
+        .client
+        .delete(app.url("/api/fs/docs/gone.txt"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .expect("Failed to delete");
+    assert_eq!(resp.status(), 200);
+
+    assert_eq!(patch(&app, &token, "docs", "papers", false).await, 200);
+
+    // Trash restore puts the file back at its original path.
+    assert_eq!(version_count(&app, &token, "docs/gone.txt").await, 1);
+    assert_eq!(version_count(&app, &token, "papers/gone.txt").await, 0);
+}
+
+#[tokio::test]
+async fn overwriting_rename_merges_version_histories() {
+    let app = TestApp::spawn().await;
+    let token = app.create_admin().await;
+    seed_metadata(&app, &token, "src.txt").await;
+    seed_metadata(&app, &token, "dst.txt").await;
+
+    assert_eq!(patch(&app, &token, "src.txt", "dst.txt", true).await, 200);
+
+    assert_eq!(favorites(&app, &token).await, ["dst.txt"]);
+    assert_eq!(version_count(&app, &token, "dst.txt").await, 2);
+    assert_eq!(version_count(&app, &token, "src.txt").await, 0);
+}
+
+#[tokio::test]
+async fn case_only_renames_keep_content_and_metadata() {
+    let app = TestApp::spawn().await;
+    let token = app.create_admin().await;
+    std::fs::create_dir(app.root_dir.path().join("docs")).unwrap();
+    seed_metadata(&app, &token, "docs/note.txt").await;
+
+    assert_eq!(
+        patch(&app, &token, "docs/note.txt", "docs/Note.txt", false).await,
+        200
+    );
+    assert_eq!(names_in(&app, "docs"), ["Note.txt"]);
+    assert_eq!(favorites(&app, &token).await, ["docs/Note.txt"]);
+    assert_eq!(version_count(&app, &token, "docs/Note.txt").await, 1);
+
+    assert_eq!(patch(&app, &token, "docs", "Docs", false).await, 200);
+    assert_eq!(names_in(&app, ""), ["Docs"]);
+    assert_eq!(favorites(&app, &token).await, ["Docs/Note.txt"]);
+    assert_eq!(version_count(&app, &token, "Docs/Note.txt").await, 1);
+    assert_eq!(version_count(&app, &token, "docs/note.txt").await, 0);
+}
+
+#[tokio::test]
+async fn moving_a_folder_into_itself_is_rejected() {
+    let app = TestApp::spawn().await;
+    let token = app.create_admin().await;
+    app.write_file("a/inner/f.txt", b"x");
+
+    for destination in ["a/b", "a/inner/a", "a/new/deeper"] {
+        assert_eq!(
+            patch(&app, &token, "a", destination, false).await,
+            400,
+            "{destination}"
+        );
+        assert_eq!(patch(&app, &token, "a", destination, true).await, 400);
+    }
+    assert_eq!(names_in(&app, "a"), ["inner"], "nothing may be created");
+
+    // A sibling that only shares the prefix is not a descendant.
+    assert_eq!(patch(&app, &token, "a", "ab/a", false).await, 200);
+}
+
+#[tokio::test]
+async fn permanent_delete_keeps_versions_of_paths_differing_in_case() {
+    let app = TestApp::spawn().await;
+    let token = app.create_admin().await;
+    app.write_file("docs/f.txt", b"x");
+    for path in ["docs/f.txt", "DOCS/other.txt"] {
+        rustyfile::db::version_repo::insert(&app.db, path, "hash", 1)
+            .await
+            .unwrap();
+    }
+
+    let resp = app
+        .client
+        .delete(app.url("/api/fs/docs?permanent=true"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .expect("Failed to delete");
+    assert_eq!(resp.status(), 200);
+
+    assert_eq!(version_count(&app, &token, "docs/f.txt").await, 0);
+    assert_eq!(version_count(&app, &token, "DOCS/other.txt").await, 1);
+}
+
+// ---------------------------------------------------------------------------
+// Windows alternate data streams
+// ---------------------------------------------------------------------------
+
+#[cfg(windows)]
+#[tokio::test]
+async fn colons_cannot_bypass_the_extension_blocklist() {
+    let app = TestApp::spawn().await;
+    let token = app.create_admin().await;
+    app.write_file("ok.txt", b"x");
+
+    assert_eq!(put(&app, &token, "shell.php::$DATA", "x").await, 400);
+    assert_eq!(put(&app, &token, "ok.txt:stream", "x").await, 400);
+    assert_eq!(
+        patch(&app, &token, "ok.txt", "shell.php::$DATA", false).await,
+        400
+    );
+    assert_eq!(names_in(&app, ""), ["ok.txt"]);
+}
+
+// ---------------------------------------------------------------------------
+// File modes
+// ---------------------------------------------------------------------------
+
+#[cfg(unix)]
+mod modes {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn mode(app: &TestApp, path: &str) -> u32 {
+        let meta = std::fs::metadata(app.root_dir.path().join(path)).unwrap();
+        meta.permissions().mode() & 0o777
+    }
+
+    fn set_mode(app: &TestApp, path: &str, mode: u32) {
+        std::fs::set_permissions(
+            app.root_dir.path().join(path),
+            std::fs::Permissions::from_mode(mode),
+        )
+        .unwrap();
+    }
+
+    /// Mode an ordinary new file gets under the current umask.
+    fn default_mode(app: &TestApp) -> u32 {
+        app.write_file("probe", b"");
+        mode(app, "probe")
+    }
+
+    async fn restore_latest(app: &TestApp, token: &str, path: &str) {
+        let body: serde_json::Value = app
+            .client
+            .get(app.url(&format!("/api/versions?path={path}")))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let id = body["versions"][0]["id"].as_i64().unwrap();
+        let resp = app
+            .client
+            .post(app.url(&format!("/api/versions/{id}/restore")))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+    }
+
+    #[tokio::test]
+    async fn new_files_get_the_default_mode() {
+        let app = TestApp::spawn().await;
+        let token = app.create_admin().await;
+
+        assert_eq!(put(&app, &token, "new.txt", "x").await, 200);
+
+        assert_eq!(mode(&app, "new.txt"), default_mode(&app));
+    }
+
+    #[tokio::test]
+    async fn overwrites_keep_the_existing_mode() {
+        let app = TestApp::spawn().await;
+        let token = app.create_admin().await;
+
+        for wanted in [0o755, 0o600, 0o666] {
+            app.write_file("f.sh", b"old");
+            set_mode(&app, "f.sh", wanted);
+            assert_eq!(put(&app, &token, "f.sh", &format!("{wanted}")).await, 200);
+            assert_eq!(mode(&app, "f.sh"), wanted, "{wanted:o}");
+        }
+    }
+
+    #[tokio::test]
+    async fn restores_keep_the_mode_or_use_the_default() {
+        let app = TestApp::spawn().await;
+        let token = app.create_admin().await;
+        seed_metadata(&app, &token, "r.sh").await;
+        set_mode(&app, "r.sh", 0o750);
+
+        restore_latest(&app, &token, "r.sh").await;
+        assert_eq!(mode(&app, "r.sh"), 0o750);
+
+        std::fs::remove_file(app.root_dir.path().join("r.sh")).unwrap();
+        restore_latest(&app, &token, "r.sh").await;
+        assert_eq!(mode(&app, "r.sh"), default_mode(&app));
+    }
+}

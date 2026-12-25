@@ -179,18 +179,29 @@ pub async fn delete_for_path(pool: &Pool, path: &str) -> Result<Vec<String>, App
     .await
 }
 
-fn escape_like(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for ch in input.chars() {
-        if matches!(ch, '%' | '_' | '\\') {
-            out.push('\\');
+/// Re-keys each `(old, new)` path pair in one transaction. The two sets of
+/// paths must not overlap.
+pub(crate) async fn move_paths(pool: &Pool, moves: Vec<(String, String)>) -> Result<(), AppError> {
+    db::interact(pool, move |conn| {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for (old, new) in &moves {
+            // Offset past any versions already at `new`: (path, version) is unique.
+            let offset: i64 = tx.query_row(
+                "SELECT COALESCE(MAX(version), 0) FROM file_versions WHERE path = ?1",
+                params![new],
+                |row| row.get(0),
+            )?;
+            tx.execute(
+                "UPDATE file_versions SET path = ?2, version = version + ?3 WHERE path = ?1",
+                params![old, new, offset],
+            )?;
         }
-        out.push(ch);
-    }
-    out
+        tx.commit()
+    })
+    .await
 }
 
-/// Deletes version rows for `path` and all descendants (`path/%`). When
+/// Deletes version rows for `path` and all descendants (`path/...`). When
 /// `not_after` is set, only rows created at or before that timestamp are
 /// removed (used by trash purge to preserve versions of a newer reused path).
 pub(crate) async fn delete_for_path_tree(
@@ -199,10 +210,11 @@ pub(crate) async fn delete_for_path_tree(
     not_after: Option<i64>,
 ) -> Result<Vec<String>, AppError> {
     let path = path.to_string();
-    let prefix = format!("{}/%", escape_like(&path));
+    // An exact prefix comparison: LIKE ignores ASCII case, paths do not.
+    let prefix = format!("{path}/");
     db::interact(pool, move |conn| {
         let sql_rows = "SELECT content_hash FROM file_versions \
-            WHERE (path = ?1 OR path LIKE ?2 ESCAPE '\\') \
+            WHERE (path = ?1 OR substr(path, 1, length(?2)) = ?2) \
               AND (?3 IS NULL OR created_at <= ?3)";
         let mut stmt = conn.prepare(sql_rows)?;
         let hashes = stmt
@@ -211,7 +223,7 @@ pub(crate) async fn delete_for_path_tree(
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         conn.execute(
-            "DELETE FROM file_versions WHERE (path = ?1 OR path LIKE ?2 ESCAPE '\\') \
+            "DELETE FROM file_versions WHERE (path = ?1 OR substr(path, 1, length(?2)) = ?2) \
              AND (?3 IS NULL OR created_at <= ?3)",
             params![path, prefix, not_after],
         )?;

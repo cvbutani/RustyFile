@@ -181,6 +181,7 @@ async fn expired_trash_is_purged() {
     let purged = rustyfile::services::trash::purge_expired(
         &app.db,
         &app.data_dir.path().to_string_lossy(),
+        &app.root_dir.path().canonicalize().unwrap(),
         1,
     )
     .await
@@ -255,4 +256,54 @@ async fn purging_trashed_directory_removes_descendant_versions() {
         .await
         .unwrap();
     assert!(versions["versions"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn expired_purge_keeps_history_of_a_live_file() {
+    let app = TestApp::spawn().await;
+    let token = app.create_admin().await;
+    app.write_file("live.txt", b"v1");
+    let save = app
+        .client
+        .put(app.url("/api/fs/live.txt"))
+        .bearer_auth(&token)
+        .body("v2")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(save.status(), 200);
+    app.write_file("old.txt", b"doomed");
+    let _ = trash_file(&app, &token, "old.txt").await;
+    let rename = app
+        .client
+        .patch(app.url("/api/fs/live.txt"))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "destination": "old.txt" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rename.status(), 200);
+
+    // A cutoff in the future expires every entry.
+    let purged = rustyfile::services::trash::purge_expired(
+        &app.db,
+        &app.data_dir.path().to_string_lossy(),
+        &app.root_dir.path().canonicalize().unwrap(),
+        i64::MAX,
+    )
+    .await
+    .expect("Failed to purge expired trash");
+    assert_eq!(purged, 1);
+
+    let versions: serde_json::Value = app
+        .client
+        .get(app.url("/api/versions?path=old.txt"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(versions["versions"].as_array().unwrap().len(), 1);
 }

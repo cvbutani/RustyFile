@@ -178,7 +178,7 @@ Create a link from the menu of a file or folder, and list or revoke links under 
 - A link to a folder covers what is inside it, including files added later. Symlinks are not followed.
 - With a download limit, every request costs one download and previews are off.
 - Downloads through a link appear in the activity log under its creator, as `share_link`.
-- If files are deleted and replaced directly on disk, not through the server, a link to the old path opens the new file. Revoke the link first.
+- A file deleted directly on disk revokes its links too, once the server notices. If it is deleted and replaced while the server is stopped, the link opens the new file.
 - Behind a reverse proxy, set `--trusted-proxies` so that rate limits apply to each visitor, and keep `/s/` and `/api/public/shares/` out of its access log: the paths contain the token.
 
 ## Configuration

@@ -9,7 +9,7 @@
 //! - Every route is rate limited per address; password attempts also per link.
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Component, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -121,7 +121,13 @@ async fn child(opened: &Opened, sub: &str) -> Result<(PathBuf, String), AppError
         return Err(not_found());
     }
     for segment in segments {
-        if segment == "." || segment == ".." || segment.contains(['\\', '\0']) {
+        // Exactly one plain name: not `..`, and not a drive such as `C:`.
+        let mut parts = std::path::Path::new(segment).components();
+        let plain = matches!(
+            (parts.next(), parts.next()),
+            (Some(Component::Normal(_)), None)
+        );
+        if !plain || segment.contains(['\\', '\0']) {
             return Err(not_found());
         }
         if is_reserved_name(segment) {
@@ -135,6 +141,13 @@ async fn child(opened: &Opened, sub: &str) -> Result<(PathBuf, String), AppError
         .await
         .map_err(|_| not_found())?;
     if canonical != path {
+        return Err(not_found());
+    }
+    // Opening a pipe or a device would hang or worse.
+    let metadata = tokio::fs::symlink_metadata(&path)
+        .await
+        .map_err(|_| not_found())?;
+    if !metadata.is_file() && !metadata.is_dir() {
         return Err(not_found());
     }
     Ok((path, rel))
@@ -452,13 +465,17 @@ pub(crate) async fn download(
     let limited = opened.share.max_downloads.is_some();
 
     let response = if tokio::fs::metadata(&path).await?.is_dir() {
+        // Nothing to say about a ZIP without building it.
+        if is_head {
+            return Ok(Response::builder()
+                .header(header::CONTENT_TYPE, "application/zip")
+                .body(Body::empty())?);
+        }
         let name = rel.rsplit('/').next().unwrap_or("shared").to_string();
         let permit = PUBLIC_ZIPS.clone().try_acquire_owned().map_err(|_| {
             AppError::TooManyRequests("Too many downloads at once. Try again shortly.".into())
         })?;
-        if !is_head {
-            count(&state, &opened, &rel).await?;
-        }
+        count(&state, &opened, &rel).await?;
         let zip_name = format!("{name}.zip");
         let source = ZipSource {
             abs_path: path,

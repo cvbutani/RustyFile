@@ -183,6 +183,8 @@ pub fn spawn(state: &AppState, shutdown: CancellationToken) {
                         let kind = if watch_root.join(&rel).exists() {
                             ChangeKind::Modified
                         } else {
+                            // Whatever takes this name later is something else.
+                            crate::services::shares::remove_under(&change_db, &rel).await;
                             ChangeKind::Deleted
                         };
                         change_log::record_best_effort(&change_db, &rel, kind, None).await;

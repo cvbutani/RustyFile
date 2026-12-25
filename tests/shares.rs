@@ -407,3 +407,26 @@ async fn share_downloads_are_logged_once_per_file() {
     assert_eq!(downloads[0]["path"], "docs/a.txt");
     assert!(entries.iter().any(|entry| entry["action"] == "share"));
 }
+
+#[tokio::test]
+async fn a_file_removed_on_disk_takes_its_link_with_it() {
+    let drive = Drive::new().await;
+    let (_, token) = drive
+        .share(&drive.admin, json!({ "path": "docs/a.txt" }))
+        .await;
+    // The watcher drops a file that comes and goes within one batch.
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    std::fs::remove_file(drive.app.root_dir.path().join("docs/a.txt")).unwrap();
+
+    let mut left = String::new();
+    for _ in 0..50 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        left = rusqlite_value(&drive, "SELECT CAST(COUNT(*) AS TEXT) FROM shares").await;
+        if left == "0" {
+            break;
+        }
+    }
+    assert_eq!(left, "0");
+    drive.app.write_file("docs/a.txt", b"something else");
+    assert_eq!(drive.status(&token, "/download").await, 404);
+}

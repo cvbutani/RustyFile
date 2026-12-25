@@ -23,7 +23,8 @@ RUN cargo build --release --locked
 
 # Stage 3: Runtime
 FROM alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
-RUN apk add --no-cache ca-certificates ffmpeg \
+# tesseract and poppler-utils are used only when OCR is enabled.
+RUN apk add --no-cache ca-certificates ffmpeg tesseract-ocr tesseract-ocr-data-eng poppler-utils \
     && adduser -D -u 1000 rustyfile \
     && mkdir -p /data /config \
     && chown rustyfile:rustyfile /data /config

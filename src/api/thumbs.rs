@@ -34,7 +34,7 @@ pub(crate) struct ThumbQuery {
     tag = "media",
     security(("bearer_auth" = [])),
     params(
-        ("path" = String, Path, description = "Image path relative to the storage root"),
+        ("path" = String, Path, description = "Image or video path relative to the storage root"),
         ThumbQuery
     ),
     responses(

@@ -29,7 +29,7 @@ fn stderr_excerpt(stderr: &[u8]) -> String {
 /// other files named inside the input, which would escape the storage root.
 const ALLOWED_DEMUXERS: &str = "mov,matroska,avi,mpegts,mpeg,flv,asf,ogg,wav,mp3,aac,flac";
 /// Options that must precede every user-supplied ffmpeg/ffprobe input.
-const INPUT_RESTRICTIONS: [&str; 4] = [
+pub(crate) const INPUT_RESTRICTIONS: [&str; 4] = [
     "-format_whitelist",
     ALLOWED_DEMUXERS,
     "-protocol_whitelist",
@@ -38,7 +38,7 @@ const INPUT_RESTRICTIONS: [&str; 4] = [
 
 /// The source path in a form ffmpeg understands: canonical Windows paths carry
 /// a `\\?\` verbatim prefix that it cannot open.
-fn ffmpeg_path(source: &Path) -> std::borrow::Cow<'_, Path> {
+pub(crate) fn ffmpeg_path(source: &Path) -> std::borrow::Cow<'_, Path> {
     if cfg!(windows) {
         if let Some(path) = source.to_str() {
             if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {

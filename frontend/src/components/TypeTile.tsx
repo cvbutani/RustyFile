@@ -4,7 +4,7 @@ import { thumbnailUrl } from '../lib/listing'
 import type { FileEntry } from '../lib/types'
 
 /**
- * Plate carrying the file-type icon, covered by a thumbnail for images. 36px by
+ * Plate carrying the file-type icon, covered by a thumbnail for images and videos. 36px by
  * default; `large` fills its container's width as a square.
  */
 export default function TypeTile({ entry, large = false }: { entry: FileEntry; large?: boolean }) {

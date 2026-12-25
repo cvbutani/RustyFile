@@ -15,6 +15,9 @@ use crate::error::AppError;
 /// piling up blocked writer connections.
 const DB_POOL_MAX_SIZE: usize = 4;
 
+/// The schema `run_migrations` produces; bump it with each new migration.
+pub const SCHEMA_VERSION: i64 = 14;
+
 pub fn create_pool(config: &AppConfig) -> anyhow::Result<Pool> {
     let db_path = config.db_path();
 

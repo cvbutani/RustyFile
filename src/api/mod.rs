@@ -1,5 +1,6 @@
 pub mod archive;
 pub mod auth;
+pub mod backups;
 pub mod changes;
 mod dav;
 pub mod download;
@@ -144,6 +145,7 @@ pub fn build_router(state: AppState) -> Router {
         .nest("/favorites", favorites::favorite_routes(state.clone()))
         .nest("/recent", favorites::recent_routes(state.clone()))
         .nest("/system", system::routes(state.clone()))
+        .nest("/system/backups", backups::routes(state.clone()))
         .nest("/openapi.json", openapi::routes(state.clone()))
         // Axum nest doesn't match trailing slash.
         .route("/fs/", get(|| async { Redirect::permanent("/api/fs") }))

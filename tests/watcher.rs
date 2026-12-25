@@ -489,3 +489,31 @@ async fn rename_prefix_handles_non_ascii_names() {
     // Checked at once: the watcher saw no filesystem change to repair it.
     assert!(indexed(&app).await.contains(&"summer/note.txt".to_string()));
 }
+
+/// inotify reports reads too; they must not count as changes.
+#[tokio::test]
+async fn reading_a_file_is_not_a_change() {
+    let app = TestApp::spawn().await;
+    app.write_file("a.txt", b"hello");
+    tokio::time::sleep(SETTLE).await;
+
+    async fn latest_change(app: &TestApp) -> i64 {
+        app.db
+            .get()
+            .await
+            .unwrap()
+            .interact(|conn| {
+                conn.query_row("SELECT COALESCE(MAX(id), 0) FROM changes", [], |row| {
+                    row.get(0)
+                })
+            })
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    let before = latest_change(&app).await;
+    std::fs::read(app.root_dir.path().join("a.txt")).unwrap();
+    tokio::time::sleep(SETTLE).await;
+    assert_eq!(latest_change(&app).await, before);
+}

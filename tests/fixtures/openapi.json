@@ -2172,6 +2172,94 @@
         }
       }
     },
+    "/api/system/backups": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "operationId": "list_backups",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "operationId": "create_backup",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Snapshot"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/system/disk": {
       "get": {
         "tags": [
@@ -2253,7 +2341,7 @@
           {
             "name": "path",
             "in": "path",
-            "description": "Image path relative to the storage root",
+            "description": "Image or video path relative to the storage root",
             "required": true,
             "schema": {
               "type": "string"
@@ -3185,6 +3273,35 @@
           }
         }
       },
+      "BackupList": {
+        "type": "object",
+        "required": [
+          "backups",
+          "interval_hours",
+          "keep"
+        ],
+        "properties": {
+          "backups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Snapshot"
+            },
+            "description": "Newest first."
+          },
+          "interval_hours": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Hours between scheduled snapshots (0 = no schedule).",
+            "minimum": 0
+          },
+          "keep": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Snapshots kept (0 = all).",
+            "minimum": 0
+          }
+        }
+      },
       "BulkDeleteRequest": {
         "type": "object",
         "description": "Body of a bulk delete.",
@@ -3988,6 +4105,31 @@
           "url": {
             "type": "string",
             "description": "Signed download URL (path and query string)."
+          }
+        }
+      },
+      "Snapshot": {
+        "type": "object",
+        "required": [
+          "name",
+          "size",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "description": "File name inside the backup directory; `restore` accepts it."
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       },

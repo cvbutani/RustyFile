@@ -66,3 +66,16 @@ setup_timeout_minutes = 5
 # trusted proxy sends X-Forwarded-Proto: https. This accepts it anyway (trusted
 # LAN, Docker port mapping): tokens then cross the network unencrypted.
 # dav_allow_insecure = false
+
+# OCR of images and scanned PDFs for content search. Needs tesseract, and
+# pdftoppm (poppler-utils) for PDFs. Off by default.
+# ocr_enabled = true
+# ocr_languages = "eng"              # comma-separated, e.g. "eng,deu"
+# ocr_max_file_bytes = 20971520
+# ocr_max_pages = 20
+# ocr_timeout_secs = 120
+
+# Database snapshots in <data_dir>/backups. Restore with `rustyfile restore NAME`
+# while the server is stopped.
+# backup_interval_hours = 24         # 0 = only on demand
+# backup_keep = 7                    # 0 = keep all

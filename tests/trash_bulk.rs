@@ -292,3 +292,58 @@ async fn purging_a_folder_keeps_live_history_and_drops_the_rest() {
     assert_eq!(version_count(&app, &token, "dir/kept.txt").await, 1);
     assert_eq!(version_count(&app, &token, "dir/gone.txt").await, 0);
 }
+
+/// Versions are timed in seconds; keeps what follows apart from a trashing.
+async fn next_second() {
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+}
+
+#[tokio::test]
+async fn renamed_restore_takes_its_history_and_leaves_the_occupants() {
+    let app = TestApp::spawn().await;
+    let token = app.create_admin().await;
+    app.write_file("doc.txt", b"v1");
+    save(&app, &token, "doc.txt", "v2").await;
+    let id = trash(&app, &token, "doc.txt").await;
+    next_second().await;
+    app.write_file("doc.txt", b"other1");
+    save(&app, &token, "doc.txt", "other2").await;
+    save(&app, &token, "doc.txt", "other3").await;
+
+    let out = restore(&app, &token, json!({ "ids": [id], "rename": true })).await;
+
+    assert_eq!(statuses(&out), [200]);
+    assert_eq!(version_count(&app, &token, "doc (restored1).txt").await, 1);
+    assert_eq!(version_count(&app, &token, "doc.txt").await, 2);
+}
+
+#[tokio::test]
+async fn renamed_folder_restore_takes_the_history_of_its_files() {
+    let app = TestApp::spawn().await;
+    let token = app.create_admin().await;
+    app.write_file("dir/sub/a.txt", b"v1");
+    save(&app, &token, "dir/sub/a.txt", "v2").await;
+    let id = trash(&app, &token, "dir").await;
+    app.write_file("dir/occupant.txt", b"x");
+
+    let url = app.url(&format!("/api/trash/{id}/restore?rename=true"));
+    assert_eq!(send(app.client.post(url).bearer_auth(&token)).await, 200);
+
+    let moved = "dir (restored1)/sub/a.txt";
+    assert_eq!(version_count(&app, &token, moved).await, 1);
+    assert_eq!(version_count(&app, &token, "dir/sub/a.txt").await, 0);
+}
+
+#[tokio::test]
+async fn renamed_restore_leaves_history_it_cannot_tell_apart() {
+    let app = TestApp::spawn().await;
+    let token = app.create_admin().await;
+    // The occupant arrived by rename, bringing history older than the entry.
+    let id = rename_onto_trashed(&app, &token, "live.txt", "old.txt").await;
+
+    let out = restore(&app, &token, json!({ "ids": [id], "rename": true })).await;
+
+    assert_eq!(statuses(&out), [200]);
+    assert_eq!(version_count(&app, &token, "old.txt").await, 1);
+    assert_eq!(version_count(&app, &token, "old (restored1).txt").await, 0);
+}

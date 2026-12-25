@@ -4,17 +4,22 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use deadpool_sqlite::Pool;
+use rusqlite::{params, TransactionBehavior};
 use tokio_util::sync::CancellationToken;
 
+use crate::db;
 use crate::db::trash_repo::{self, TrashEntry};
 use crate::db::version_repo;
 use crate::error::AppError;
 use crate::services::{file_ops, versions};
 
 const CLEANUP_INTERVAL_SECS: u64 = 24 * 60 * 60;
+/// Longest a trashing may take to reach the change journal.
+const JOURNAL_DELAY_SECS: i64 = 5;
 
 /// Directory holding trashed payloads.
 pub fn trash_dir(data_dir: &str) -> PathBuf {
@@ -96,7 +101,8 @@ pub async fn restore(
     }
 
     let original = file_ops::safe_resolve(canonical_root, &entry.original_path)?;
-    let target = if tokio::fs::symlink_metadata(&original).await.is_ok() {
+    let occupied = tokio::fs::symlink_metadata(&original).await.is_ok();
+    let target = if occupied {
         if !rename {
             return Err(AppError::Conflict(format!(
                 "'{}' already exists",
@@ -122,12 +128,117 @@ pub async fn restore(
     }
 
     move_path(&source, &target).await?;
-    trash_repo::delete(pool, id).await?;
-
-    Ok(target
+    let restored = target
         .strip_prefix(canonical_root)
         .map(file_ops::relative_path_string)
-        .unwrap_or(entry.original_path))
+        .unwrap_or_else(|_| entry.original_path.clone());
+    // The item is back, so a history failure is logged, not returned.
+    if occupied {
+        if let Err(e) = follow_renamed_restore(pool, canonical_root, &entry, &restored).await {
+            tracing::warn!(to = %restored, "Failed to move versions of restored item: {e}");
+        }
+    }
+    trash_repo::delete(pool, id).await?;
+
+    Ok(restored)
+}
+
+/// Moves the entry's version history to `restored`, the new name it came back
+/// under, leaving what belongs to the item now at its original path.
+///
+/// Versions are keyed by path. The entry's are those made before it was
+/// trashed (and after any earlier entry of the same path), unless a rename has
+/// since brought older history there. Only the change journal tells that, so
+/// the history stays where it is if a rename is journalled there, or if the
+/// journal no longer reaches back to the trashing.
+async fn follow_renamed_restore(
+    pool: &Pool,
+    canonical_root: &Path,
+    entry: &TrashEntry,
+    restored: &str,
+) -> Result<(), AppError> {
+    let original = entry.original_path.clone();
+    let trashed_at = entry.trashed_at;
+    if !no_rename_since(pool, &original, trashed_at).await? {
+        return Ok(());
+    }
+
+    let stored = version_repo::distinct_paths(pool)
+        .await?
+        .into_iter()
+        .filter(|path| is_at_or_below(path, &original))
+        .collect();
+    let moves = file_ops::rekeyed(stored, &original, restored);
+    // Only what came back: the rest belongs to items trashed on their own.
+    let targets = moves.iter().map(|(_, new)| new.clone()).collect();
+    let present = file_ops::live_under(canonical_root, targets, restored).await;
+
+    let earlier: Vec<TrashEntry> = trash_repo::list(pool)
+        .await?
+        .into_iter()
+        .filter(|other| other.id != entry.id && other.trashed_at <= trashed_at)
+        .collect();
+    let moves: Vec<(String, String, i64)> = moves
+        .into_iter()
+        .filter(|(_, new)| present.contains(new))
+        .map(|(old, new)| {
+            let after = earlier
+                .iter()
+                .filter(|other| is_at_or_below(&old, &other.original_path))
+                .map(|other| other.trashed_at)
+                .max()
+                .unwrap_or(i64::MIN);
+            (old, new, after)
+        })
+        .collect();
+
+    db::interact(pool, move |conn| {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for (old, new, after) in &moves {
+            // Offset past any versions already at `new`: (path, version) is unique.
+            tx.execute(
+                "UPDATE file_versions SET path = ?2, version = version + \
+                 (SELECT COALESCE(MAX(version), 0) FROM file_versions WHERE path = ?2) \
+                 WHERE path = ?1 AND created_at > ?3 AND created_at <= ?4",
+                params![old, new, after, trashed_at],
+            )?;
+        }
+        tx.commit()
+    })
+    .await
+}
+
+/// Whether the journal shows that nothing was renamed to, above or below `path`
+/// since it was trashed.
+async fn no_rename_since(pool: &Pool, path: &str, trashed_at: i64) -> Result<bool, AppError> {
+    let path = path.to_string();
+    db::interact(pool, move |conn| {
+        // Rows are pruned by age, so while the trashing is still journalled,
+        // everything after it is too.
+        let reaches_back: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM changes WHERE kind = 'deleted' AND path = ?1 \
+             AND ts BETWEEN ?2 AND ?2 + ?3)",
+            params![path, trashed_at, JOURNAL_DELAY_SECS],
+            |row| row.get(0),
+        )?;
+        if !reaches_back {
+            return Ok(false);
+        }
+        let mut stmt =
+            conn.prepare("SELECT path FROM changes WHERE kind = 'renamed' AND ts >= ?1")?;
+        let renamed = stmt
+            .query_map(params![trashed_at], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(!renamed
+            .iter()
+            .any(|to| is_at_or_below(to, &path) || is_at_or_below(&path, to)))
+    })
+    .await
+}
+
+fn is_at_or_below(path: &str, root: &str) -> bool {
+    path.strip_prefix(root)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// Permanently deletes one trashed item. History of files that are in the
@@ -179,7 +290,12 @@ async fn purge_dead_versions(
 }
 
 /// Permanently deletes entries trashed before `cutoff_ts`. Returns the count.
-pub async fn purge_expired(pool: &Pool, data_dir: &str, cutoff_ts: i64) -> Result<usize, AppError> {
+pub async fn purge_expired(
+    pool: &Pool,
+    data_dir: &str,
+    canonical_root: &Path,
+    cutoff_ts: i64,
+) -> Result<usize, AppError> {
     let entries = trash_repo::list_older_than(pool, cutoff_ts).await?;
     let mut purged = 0;
 
@@ -188,14 +304,7 @@ pub async fn purge_expired(pool: &Pool, data_dir: &str, cutoff_ts: i64) -> Resul
             tracing::warn!(id = entry.id, "Failed to remove trashed payload: {e}");
             continue;
         }
-        if let Err(e) = versions::purge_path_versions(
-            pool,
-            data_dir,
-            &entry.original_path,
-            Some(entry.trashed_at),
-        )
-        .await
-        {
+        if let Err(e) = purge_dead_versions(pool, data_dir, canonical_root, &entry).await {
             tracing::warn!("Failed to purge file versions for expired trashed path: {e}");
         }
         trash_repo::delete(pool, entry.id).await?;
@@ -209,6 +318,7 @@ pub async fn purge_expired(pool: &Pool, data_dir: &str, cutoff_ts: i64) -> Resul
 pub fn spawn_cleanup_task(
     pool: Pool,
     data_dir: String,
+    canonical_root: Arc<PathBuf>,
     retention_days: u64,
     shutdown: CancellationToken,
 ) {
@@ -227,7 +337,7 @@ pub fn spawn_cleanup_task(
                 _ = interval.tick() => {
                     let cutoff = chrono::Utc::now().timestamp()
                         - (retention_days * 86_400) as i64;
-                    match purge_expired(&pool, &data_dir, cutoff).await {
+                    match purge_expired(&pool, &data_dir, &canonical_root, cutoff).await {
                         Ok(0) => {}
                         Ok(count) => tracing::info!(count, "Purged expired trash entries"),
                         Err(e) => tracing::warn!("Trash cleanup error: {e}"),

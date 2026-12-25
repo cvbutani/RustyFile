@@ -274,6 +274,7 @@ async fn main() -> anyhow::Result<()> {
     rustyfile::services::trash::spawn_cleanup_task(
         state.db.clone(),
         state.config.data_dir.clone(),
+        state.canonical_root.clone(),
         state.config.trash_retention_days,
         shutdown_token.clone(),
     );

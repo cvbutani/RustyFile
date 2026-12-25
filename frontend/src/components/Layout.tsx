@@ -4,7 +4,7 @@ import UploadManager from './UploadManager'
 import Sidebar from './Sidebar'
 import BottomNav from './BottomNav'
 import Brand from './Brand'
-import { Activity, Clock, Link as LinkIcon, Settings, Star, Trash } from 'iconoir-react'
+import { Activity, Clock, Link as LinkIcon, Star, Trash } from 'iconoir-react'
 import { iconButton } from '../lib/ui'
 
 /** The folder view, if on screen, listens to re-fetch. */
@@ -24,9 +24,9 @@ export default function Layout() {
       {/* Main content */}
       <main className="flex-1 min-w-0 flex flex-col h-screen overflow-hidden pb-16 md:pb-0">
         {/* Mobile header */}
-        <header className="md:hidden h-14 flex items-center justify-between px-4 border-b border-rule shrink-0">
+        <header className="md:hidden h-14 flex items-center justify-between px-3 border-b border-rule shrink-0">
           <Brand size={26} />
-          <div className="flex items-center">
+          <div className="flex items-center [&>a]:w-9">
             <Link to="/favorites" className={iconButton} aria-label="Favorites">
               <Star width={22} height={22} strokeWidth={1.8} />
             </Link>
@@ -41,9 +41,6 @@ export default function Layout() {
             </Link>
             <Link to="/trash" className={iconButton} aria-label="Trash">
               <Trash width={22} height={22} strokeWidth={1.8} />
-            </Link>
-            <Link to="/settings" className={iconButton} aria-label="Settings">
-              <Settings width={22} height={22} strokeWidth={1.8} />
             </Link>
           </div>
         </header>

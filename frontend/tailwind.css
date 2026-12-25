@@ -1,4 +1,4 @@
-/* Foundry design system. Tokens mirror DESIGN.md in the RustyFiles mobile app. */
+/* Foundry design system. Tokens mirror DESIGN.md in the RustyDrive mobile app. */
 @import "tailwindcss";
 
 @font-face { font-family: "Barlow"; font-weight: 400; font-display: swap; src: url("./src/assets/fonts/barlow-400.woff2") format("woff2"); }

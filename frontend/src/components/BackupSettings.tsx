@@ -83,7 +83,7 @@ export default function BackupSettings() {
         )}
         <p className="text-[13px] text-ink-2">
           Holds accounts, settings and the search index, not your files, trash or versions. To
-          restore, stop the server and run <code className="text-ink">rustyfile restore NAME</code>.
+          restore, stop the server and run <code className="text-ink">rustydrive restore 'name'</code>.
         </p>
       </div>
     </section>

@@ -1810,6 +1810,230 @@
         ]
       }
     },
+    "/api/ops/copy": {
+      "post": {
+        "tags": [
+          "files"
+        ],
+        "operationId": "copy_items",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkTransferRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Per-item results; items can fail individually",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Destination folder not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body over 1 MiB"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/ops/delete": {
+      "post": {
+        "tags": [
+          "files"
+        ],
+        "operationId": "delete_items",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkDeleteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Per-item results; items can fail individually",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body over 1 MiB"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/ops/move": {
+      "post": {
+        "tags": [
+          "files"
+        ],
+        "operationId": "move_items",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkTransferRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Per-item results; items can fail individually",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Destination folder not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body over 1 MiB"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/recent": {
       "get": {
         "tags": [
@@ -2266,6 +2490,117 @@
                 }
               }
             }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "files"
+        ],
+        "operationId": "empty_trash",
+        "responses": {
+          "200": {
+            "description": "Per-entry results; an empty trash gives none",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrashBulkResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/trash/restore": {
+      "post": {
+        "tags": [
+          "files"
+        ],
+        "operationId": "restore_entries",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkRestoreRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Per-entry results; entries can fail individually",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrashBulkResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body over 1 MiB"
           }
         },
         "security": [
@@ -2840,6 +3175,121 @@
           }
         }
       },
+      "BulkDeleteRequest": {
+        "type": "object",
+        "description": "Body of a bulk delete.",
+        "required": [
+          "paths"
+        ],
+        "properties": {
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Items to delete, relative to the storage root. 1 to 1000."
+          },
+          "permanent": {
+            "type": "boolean",
+            "description": "Skip the trash and delete irreversibly."
+          }
+        }
+      },
+      "BulkItemResult": {
+        "type": "object",
+        "description": "Outcome for one item of a bulk copy, move or delete.",
+        "required": [
+          "path",
+          "status"
+        ],
+        "properties": {
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the item failed."
+          },
+          "path": {
+            "type": "string",
+            "description": "The path as it was sent."
+          },
+          "status": {
+            "type": "integer",
+            "format": "int32",
+            "description": "HTTP status of this item alone: 200 done (201 for a new copy), else\n400, 403, 404, 409 or 500.",
+            "minimum": 0
+          },
+          "target": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where the item ended up, for a successful copy or move."
+          }
+        }
+      },
+      "BulkResponse": {
+        "type": "object",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BulkItemResult"
+            },
+            "description": "One per requested path, in request order."
+          }
+        }
+      },
+      "BulkRestoreRequest": {
+        "type": "object",
+        "description": "Body of a bulk restore.",
+        "required": [
+          "ids"
+        ],
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "Trash entry ids. 1 to 1000."
+          },
+          "rename": {
+            "type": "boolean",
+            "description": "Restore under a suffixed name when the original path is occupied."
+          }
+        }
+      },
+      "BulkTransferRequest": {
+        "type": "object",
+        "description": "Body of a bulk copy or move.",
+        "required": [
+          "paths",
+          "destination"
+        ],
+        "properties": {
+          "conflict": {
+            "$ref": "#/components/schemas/Conflict",
+            "description": "What to do when a name is taken in `destination`. Defaults to `fail`."
+          },
+          "destination": {
+            "type": "string",
+            "description": "Existing folder that receives them; `\"\"` is the storage root."
+          },
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Items to copy or move, relative to the storage root. 1 to 1000."
+          }
+        }
+      },
       "Change": {
         "type": "object",
         "required": [
@@ -2922,6 +3372,15 @@
             "description": "The cursor is too old (journal rows were pruned) or ahead of the\njournal. Discard the local cache and do a full resync from the\nfilesystem API, then continue from `next_cursor`."
           }
         }
+      },
+      "Conflict": {
+        "type": "string",
+        "description": "What to do when the target name is already taken (`conflict` metadata key).",
+        "enum": [
+          "replace",
+          "rename",
+          "fail"
+        ]
       },
       "CreateAdminRequest": {
         "type": "object",
@@ -3627,6 +4086,21 @@
           }
         }
       },
+      "TrashBulkResponse": {
+        "type": "object",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrashItemResult"
+            },
+            "description": "One per entry: in request order for restore."
+          }
+        }
+      },
       "TrashEntry": {
         "type": "object",
         "required": [
@@ -3657,6 +4131,40 @@
           "trashed_at": {
             "type": "integer",
             "format": "int64"
+          }
+        }
+      },
+      "TrashItemResult": {
+        "type": "object",
+        "description": "Outcome for one trash entry.",
+        "required": [
+          "id",
+          "status"
+        ],
+        "properties": {
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the entry failed."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Path the entry was restored to."
+          },
+          "status": {
+            "type": "integer",
+            "format": "int32",
+            "description": "HTTP status of this entry alone: 200 done, else 400, 403, 404, 409 or 500.",
+            "minimum": 0
           }
         }
       },

@@ -79,13 +79,16 @@ fn temp_path(cache_dir: &str, upload_id: &str) -> PathBuf {
 }
 
 /// What to do when the target name is already taken (`conflict` metadata key).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Conflict {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Conflict {
     /// Overwrite, keeping the old content as a version.
     Replace,
     /// Store under the first free `name (n).ext`.
     Rename,
     /// Refuse with 409.
+    // The default of the bulk endpoints; uploads default to `replace`.
+    #[default]
     Fail,
 }
 
@@ -906,7 +909,7 @@ async fn replace_target(
 
 /// Atomically reserves the file name for `rename` / `fail` uploads by creating
 /// an empty file, which the move then overwrites.
-async fn claim_name(target: &FsPath, mode: Conflict) -> Result<PathBuf, AppError> {
+pub(crate) async fn claim_name(target: &FsPath, mode: Conflict) -> Result<PathBuf, AppError> {
     let stem = target.file_stem().unwrap_or_default().to_string_lossy();
     let extension = target
         .extension()

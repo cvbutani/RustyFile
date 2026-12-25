@@ -217,19 +217,10 @@ async fn tus_does_not_snapshot_through_symlink() {
     let outside = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(outside.path(), b"host secret").unwrap();
     std::os::unix::fs::symlink(outside.path(), app.root_dir.path().join("link.txt")).unwrap();
-    let content = b"replacement";
-    let location = create_tus(&app, &token, "link.txt", content).await;
-    let resp = app
-        .client
-        .patch(app.url(&location))
-        .bearer_auth(&token)
-        .header("Upload-Offset", "0")
-        .header("Content-Type", "application/offset+octet-stream")
-        .body(content.to_vec())
-        .send()
-        .await
-        .unwrap();
+    // The access check refuses the upload before it can start.
+    let resp = post_upload(&app, &token, 11, &[("filename", "link.txt")]).await;
     assert_eq!(resp.status(), 403);
+    assert_eq!(std::fs::read(outside.path()).unwrap(), b"host secret");
     let conn = app.db.get().await.unwrap();
     let count: i64 = conn
         .interact(|c| {
@@ -701,26 +692,26 @@ async fn tus_result_is_not_private_and_folders_keep_their_mode() {
     let set_mode = |path: &str, mode: u32| {
         std::fs::set_permissions(root.join(path), std::fs::Permissions::from_mode(mode)).unwrap();
     };
-    app.write_file("shared/old.sh", b"old");
-    app.write_file("shared/private.txt", b"old");
-    set_mode("shared", 0o755);
-    set_mode("shared/old.sh", 0o750);
-    set_mode("shared/private.txt", 0o600);
+    app.write_file("team/old.sh", b"old");
+    app.write_file("team/private.txt", b"old");
+    set_mode("team", 0o755);
+    set_mode("team/old.sh", 0o750);
+    set_mode("team/private.txt", 0o600);
 
     for name in ["new.txt", "old.sh", "private.txt"] {
         upload(
             &app,
             &token,
             b"data",
-            &[("filename", name), ("destination", "shared")],
+            &[("filename", name), ("destination", "team")],
         )
         .await;
     }
 
-    assert_eq!(mode("shared/new.txt"), 0o644);
-    assert_eq!(mode("shared/old.sh"), 0o750);
-    assert_eq!(mode("shared/private.txt"), 0o644);
-    assert_eq!(mode("shared"), 0o755);
+    assert_eq!(mode("team/new.txt"), 0o644);
+    assert_eq!(mode("team/old.sh"), 0o750);
+    assert_eq!(mode("team/private.txt"), 0o644);
+    assert_eq!(mode("team"), 0o755);
 }
 
 async fn execute_sql(app: &TestApp, sql: &'static str) {

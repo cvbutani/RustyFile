@@ -13,6 +13,8 @@ const PlayerPage = lazy(() => import('./pages/PlayerPage'))
 const PreviewPage = lazy(() => import('./pages/PreviewPage'))
 const SettingsPage = lazy(() => import('./pages/SettingsPage'))
 const TrashPage = lazy(() => import('./pages/TrashPage'))
+const FavoritesPage = lazy(() => import('./pages/FavoritesPage'))
+const RecentPage = lazy(() => import('./pages/RecentPage'))
 
 
 function RequireAuth({ children }: { children: React.ReactNode }) {
@@ -63,6 +65,8 @@ function AppRoutes() {
         <Route path="/preview/*" element={<Suspense fallback={<LoadingScreen />}><PreviewPage /></Suspense>} />
         <Route path="/settings" element={<Suspense fallback={<LoadingScreen />}><SettingsPage /></Suspense>} />
         <Route path="/trash" element={<Suspense fallback={<LoadingScreen />}><TrashPage /></Suspense>} />
+        <Route path="/favorites" element={<Suspense fallback={<LoadingScreen />}><FavoritesPage /></Suspense>} />
+        <Route path="/recent" element={<Suspense fallback={<LoadingScreen />}><RecentPage /></Suspense>} />
         <Route
           path="/stash/*"
           element={

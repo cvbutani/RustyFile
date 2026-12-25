@@ -7,7 +7,8 @@ interface UseSearchResult {
   total: number
   loading: boolean
   error: string | null
-  search: (params: SearchParams) => void
+  /** `silent` keeps the current results on screen while the new ones load. */
+  search: (params: SearchParams, options?: { silent?: boolean }) => void
   clear: () => void
   isActive: boolean
 }
@@ -31,7 +32,7 @@ export function useSearch(): UseSearchResult {
     }
   }, [])
 
-  const search = useCallback((params: SearchParams) => {
+  const search = useCallback((params: SearchParams, options?: { silent?: boolean }) => {
     if (debounceRef.current) clearTimeout(debounceRef.current)
 
     if (!params.q || params.q.length < 2) {
@@ -43,7 +44,7 @@ export function useSearch(): UseSearchResult {
     }
 
     setIsActive(true)
-    setLoading(true)
+    if (!options?.silent) setLoading(true)
 
     debounceRef.current = setTimeout(async () => {
       abortRef.current?.abort()

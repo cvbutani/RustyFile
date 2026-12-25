@@ -7,6 +7,7 @@ import { encodeFsPath } from '../lib/paths'
 import { isExtractableArchive, directoryZipUrl } from '../lib/archive'
 import { iconButton, meta } from '../lib/ui'
 import TypeTile from './TypeTile'
+import FileActionMenu from './actions/FileActionMenu'
 
 interface FileRowProps {
   entry: FileEntry
@@ -83,7 +84,9 @@ export default memo(function FileRow({
         {/* Quick actions (hover or focus, not in select mode) */}
         <div
           className={`flex items-center justify-end transition-opacity ${
-            selectMode ? 'invisible' : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'
+            selectMode
+              ? 'invisible'
+              : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100 has-aria-expanded:opacity-100'
           }`}
         >
           {!entry.is_dir && isTextFile(entry) && (
@@ -141,6 +144,7 @@ export default memo(function FileRow({
           >
             <Trash width={18} height={18} strokeWidth={1.8} />
           </button>
+          <FileActionMenu entry={entry} />
         </div>
       </div>
 
@@ -163,6 +167,7 @@ export default memo(function FileRow({
             {entry.is_dir ? 'Folder' : formatSize(entry.size)} · {formatDate(entry.modified)}
           </span>
         </span>
+        {!selectMode && <FileActionMenu entry={entry} className="-mr-2" />}
       </div>
     </>
   )

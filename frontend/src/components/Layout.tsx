@@ -2,7 +2,7 @@ import { Link, Outlet } from 'react-router'
 import Sidebar from './Sidebar'
 import BottomNav from './BottomNav'
 import Brand from './Brand'
-import { Settings } from 'iconoir-react'
+import { Clock, Settings, Star } from 'iconoir-react'
 import { iconButton } from '../lib/ui'
 
 export default function Layout() {
@@ -18,9 +18,17 @@ export default function Layout() {
         {/* Mobile header */}
         <header className="md:hidden h-14 flex items-center justify-between px-4 border-b border-rule shrink-0">
           <Brand size={26} />
-          <Link to="/settings" className={iconButton} aria-label="Settings">
-            <Settings width={22} height={22} strokeWidth={1.8} />
-          </Link>
+          <div className="flex items-center">
+            <Link to="/favorites" className={iconButton} aria-label="Favorites">
+              <Star width={22} height={22} strokeWidth={1.8} />
+            </Link>
+            <Link to="/recent" className={iconButton} aria-label="Recent">
+              <Clock width={22} height={22} strokeWidth={1.8} />
+            </Link>
+            <Link to="/settings" className={iconButton} aria-label="Settings">
+              <Settings width={22} height={22} strokeWidth={1.8} />
+            </Link>
+          </div>
         </header>
 
         {/* Routed content */}

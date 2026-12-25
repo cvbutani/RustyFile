@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import tus from 'tus-js-client'
 import { withSessionLock } from '../src/lib/session.ts'
-import { droppedFiles, progressPercent, startOrResume, uploadOptions } from '../src/lib/upload.ts'
+import { isNameConflict, progressPercent, startOrResume, uploadOptions } from '../src/lib/upload.ts'
 
 test('destination is the current folder, not the file path', () => {
   assert.deepEqual(uploadOptions('docs/sub', 'a.txt').metadata, {
@@ -116,22 +116,6 @@ test('progress of an empty file is 100, not NaN', () => {
   assert.equal(progressPercent(1, 4), 25)
 })
 
-test('dropped folders are not uploaded as empty files', () => {
-  const file = new File(['x'], 'a.txt')
-  const folder = new File([], 'photos')
-  const item = (f: File, isDirectory: boolean) => ({
-    kind: 'file',
-    webkitGetAsEntry: () => ({ isDirectory }),
-    getAsFile: () => f,
-  })
-
-  assert.deepEqual(
-    droppedFiles({ files: [file, folder], items: [item(file, false), item(folder, true)] }),
-    [file],
-  )
-  assert.deepEqual(droppedFiles({ files: [file] }), [file])
-})
-
 test('a chunk refused with 401 is retried from the server offset', async () => {
   const server = fakeServer()
   server.state.refuse = 1
@@ -170,4 +154,29 @@ test('other statuses keep the tus default retry rule', () => {
     )
   }
   assert.equal(onShouldRetry(error(401)), true)
+})
+
+test('the conflict mode travels as upload metadata', () => {
+  assert.deepEqual(uploadOptions('docs', 'a.txt', 'fail').metadata, {
+    filename: 'a.txt',
+    destination: 'docs',
+    conflict: 'fail',
+  })
+})
+
+test('a taken name is a conflict and is not retried; an offset mismatch is', () => {
+  const error = (method: string, body: string) =>
+    ({
+      originalRequest: { getMethod: () => method },
+      originalResponse: { getStatus: () => 409, getBody: () => body },
+    }) as unknown as tus.DetailedError
+  const taken = '{"error":"A file with that name already exists"}'
+  const { onShouldRetry } = uploadOptions('', 'a.bin', 'fail')
+  for (const e of [error('POST', taken), error('PATCH', taken)]) {
+    assert.equal(isNameConflict(e), true)
+    assert.equal(onShouldRetry(e), false)
+  }
+  const offset = error('PATCH', '{"error":"Upload offset mismatch"}')
+  assert.equal(isNameConflict(offset), false)
+  assert.equal(onShouldRetry(offset), true)
 })

@@ -2,13 +2,28 @@
 import type { DetailedError } from 'tus-js-client'
 import { sessionSettled } from './session.ts'
 
+/** What the server does when the name is taken. It replaces when none is sent. */
+export type Conflict = 'replace' | 'rename' | 'fail'
+
+/**
+ * The server refused the name (`conflict: fail`), at creation or at completion.
+ * PATCH also answers 409 for an offset mismatch, so there the message decides.
+ */
+export function isNameConflict(error: DetailedError): boolean {
+  if (error.originalResponse?.getStatus() !== 409) return false
+  return (
+    error.originalRequest?.getMethod() === 'POST' ||
+    (error.originalResponse.getBody?.() ?? '').includes('already exists')
+  )
+}
+
 /** tus options for a file going into `folder` ('' is the root). The server joins folder + filename. */
-export function uploadOptions(folder: string, filename: string) {
+export function uploadOptions(folder: string, filename: string, conflict?: Conflict) {
   return {
     endpoint: '/api/tus',
     retryDelays: [0, 1000, 3000, 5000, 10000],
     chunkSize: 5 * 1024 * 1024,
-    metadata: { filename, destination: folder },
+    metadata: { filename, destination: folder, ...(conflict && { conflict }) },
     // The cookie is read when a request leaves, so hold it during a session refresh.
     onBeforeRequest: sessionSettled,
     onShouldRetry: shouldRetry,
@@ -23,7 +38,7 @@ function shouldRetry(error: DetailedError): boolean {
   const status = error.originalResponse?.getStatus() ?? 0
   const clientError = status >= 400 && status < 500
   const retryable = !clientError || status === 401 || status === 409 || status === 423
-  return retryable && globalThis.navigator?.onLine !== false
+  return retryable && !isNameConflict(error) && globalThis.navigator?.onLine !== false
 }
 
 /**
@@ -38,26 +53,4 @@ export function startOrResume<T extends { start(): void }>(existing: T | null, c
 
 export function progressPercent(uploaded: number, total: number): number {
   return total > 0 ? Math.round((uploaded / total) * 100) : 100
-}
-
-interface DropData {
-  files: ArrayLike<File>
-  items?: ArrayLike<{
-    kind: string
-    webkitGetAsEntry?: () => { isDirectory: boolean } | null
-    getAsFile(): File | null
-  }>
-}
-
-/**
- * Files from a drop, without folders. A dropped folder shows up as a File, often
- * of size 0, which the server would store as an empty file. Call during the drop
- * event: the browser empties the data afterwards.
- */
-export function droppedFiles(data: DropData): File[] {
-  if (!data.items?.length) return Array.from(data.files)
-  return Array.from(data.items)
-    .filter((item) => item.kind === 'file' && !item.webkitGetAsEntry?.()?.isDirectory)
-    .map((item) => item.getAsFile())
-    .filter((file): file is File => file !== null)
 }

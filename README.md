@@ -11,23 +11,40 @@
 
 ## Why RustyDrive?
 
-Most self-hosted file browsers are written in Go or PHP. RustyDrive takes a different approach -- Rust's zero-cost abstractions, no garbage collector, and a single static binary that starts in milliseconds and idles at ~15 MB.
+RustyDrive is a personal file drive written in Rust that ships as a single binary. Idle, it used 11-23 MiB of memory and answered its first request in under half a second with up to 100,000 files ([how this was measured](#performance)).
 
 ### How It Compares
 
-| | RustyDrive | [FileBrowser](https://github.com/filebrowser/filebrowser) | [Filestash](https://github.com/mickael-kerjean/filestash) | [Nextcloud](https://nextcloud.com) |
+| | RustyDrive | [FileBrowser](https://github.com/filebrowser/filebrowser) | [Filestash](https://github.com/mickael-kerjean/filestash) | [Nextcloud](https://github.com/nextcloud/server) |
 |---|---|---|---|---|
 | **Language** | Rust | Go | Go | PHP |
-| **Memory baseline** | ~15 MB | Not documented | 128-512 MB | 512 MB+ |
-| **Startup** | Sub-50 ms | Seconds | Seconds | Seconds (PHP init) |
-| **Single binary** | Yes | Yes | Yes | No (requires LAMP stack) |
-| **License** | MIT | Apache 2.0 | AGPL-3.0 | AGPL-3.0 |
-| **Storage backends** | Local filesystem | Local filesystem | 20+ (S3, FTP, WebDAV...) | Local + integrations |
-| **Project status** | Active | Maintenance-only | Active | Active |
+| **License** | MIT | Apache-2.0 | AGPL-3.0 | AGPL-3.0 |
+| **Project status** | Active | [Archived](https://github.com/filebrowser/filebrowser#readme) since September 2026, no further fixes | Active | Active |
+| **How it runs** | Single binary | Single binary | Docker image | PHP, web server and database |
+| **Storage** | Local filesystem | Local filesystem | Many backends (S3, SFTP, FTP, SMB, WebDAV and more) | Local and external storage |
+| **Multiple users** | Yes | Yes | Yes, through authentication plugins | Yes |
+| **Share links** | Yes | Yes | Yes | Yes |
+| **Resumable uploads** | Yes (TUS) | Yes (TUS) | Yes (chunked) | Yes (chunked) |
+| **WebDAV** | Yes, off by default | Not documented | Yes | Yes |
+| **Mobile apps** | [Android and iOS](https://github.com/cvbutani/rustyfile-mobile), build from source | Not documented | Android sync client | Android and iOS |
 
-**Where RustyDrive wins:** startup speed, memory footprint, and deployment simplicity. Drop a single binary on a Raspberry Pi or NAS and go.
+Facts about the other projects come from their own repositories and documentation, checked on 2026-12-25.
 
-**Where others win:** Filestash supports 20+ remote storage backends. Nextcloud is a full collaboration suite (calendar, contacts, document editing). If you need those, RustyDrive isn't the right tool.
+**Where RustyDrive fits:** one small process serving a local folder, with users, sharing, resumable uploads and WebDAV built in. Video and OCR features additionally need `ffmpeg`, `tesseract` and `pdftoppm`.
+
+**Where others win:** Filestash connects to many remote storage systems. Nextcloud is a full collaboration suite with calendars, contacts and communication. If you need those, RustyDrive isn't the right tool.
+
+### Performance
+
+Measured on 2026-12-25 with a `x86_64-unknown-linux-musl` release build (14.5 MiB) on WSL2, Intel Core i7-11800H. The server was idle, with no signed-in users, serving small text files.
+
+| Files | First start | Later starts (median of 20) | Idle memory | Peak memory |
+|---|---|---|---|---|
+| 0 | 68 ms | 48 ms | 11 MiB | 27 MiB |
+| 10,000 | 133 ms | 81 ms | 13-21 MiB | 27 MiB |
+| 100,000 | 458 ms | 482 ms | 14-23 MiB | 39 MiB |
+
+Idle memory is higher after the first indexing run than after a restart. Thumbnails, video transcoding and OCR use more and were not measured. Repeat the measurement on Linux with `scripts/measure.sh path/to/rustydrive`.
 
 ## Features
 

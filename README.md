@@ -5,7 +5,7 @@
 <p align="center">A fast, lightweight, self-hosted personal file drive built in Rust.</p>
 
 <p align="center">
-  <a href="https://github.com/cvbutani/RustyFile/actions/workflows/ci.yml"><img src="https://github.com/cvbutani/RustyFile/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/cvbutani/RustyDrive/actions/workflows/ci.yml"><img src="https://github.com/cvbutani/RustyDrive/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" /></a>
 </p>
 
@@ -87,8 +87,8 @@ No release or container image has been published for this repository yet, so bui
 ### Docker Compose
 
 ```bash
-git clone https://github.com/cvbutani/RustyFile.git
-cd RustyFile
+git clone https://github.com/cvbutani/RustyDrive.git
+cd RustyDrive
 mkdir files
 docker compose up -d --build
 # Visit http://localhost:3060 to create the first admin account
@@ -101,8 +101,8 @@ The files in `./files` are served, and the database is kept in the `rustyfile_da
 Needs Rust (the version in `rust-toolchain.toml` is installed by `rustup`), Node 22+ and pnpm (`corepack enable`).
 
 ```bash
-git clone https://github.com/cvbutani/RustyFile.git
-cd RustyFile
+git clone https://github.com/cvbutani/RustyDrive.git
+cd RustyDrive
 make build
 ./target/release/rustydrive --root ./my-files --port 8080
 # Visit http://localhost:8080 to create the first admin account

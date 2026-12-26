@@ -3,8 +3,8 @@
 ## Development Setup
 
 ```bash
-git clone https://github.com/cvbutani/RustyFile.git
-cd RustyFile
+git clone https://github.com/cvbutani/RustyDrive.git
+cd RustyDrive
 cargo build          # Verify it compiles
 cargo test           # Run the test suite (unit and integration tests)
 ```

@@ -14,7 +14,11 @@ pub enum CliCommand {
 }
 
 #[derive(Debug, Parser)]
-#[command(name = "rustydrive", version, about = "Fast, self-hosted file browser")]
+#[command(
+    name = "rustydrive",
+    version,
+    about = "Fast, self-hosted personal file drive"
+)]
 struct CliArgs {
     #[command(subcommand)]
     command: Option<CliCommand>,
